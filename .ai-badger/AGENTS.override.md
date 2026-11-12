@@ -4,7 +4,7 @@ Canonical source for pi coding-agent extensions that are not part of ai-badger (
 
 > Domain: Developer tooling for coding agents - extension distribution and ai-badger/pi integration
 > Stacks: node, ts, pi, github
-> Scaffolded by ai-badger 0.217.0. Source of truth for this file: `.ai-badger/AGENTS.override.md`.
+> Scaffolded by ai-badger 0.219.0. Source of truth for this file: `.ai-badger/AGENTS.override.md`.
 
 ## Commands
 
@@ -67,16 +67,7 @@ isolate in-progress notes and consolidate on finish; `share_memory` promotes dur
 facts. Keep the docs directory searchable: check `get_watch_status`, then `add_watch`
 (projectId + absolute path) when no watch exists.
 
-<!-- semantica MCP tools -->
-## MCP Tools: semantica
-
-Semantica is the project knowledge graph. It complements AiRaccoon: AiRaccoon answers
-"what do we know?"; Semantica answers "how are things connected?" and "why was this
-decision made?".
-
-Start with `get_graph_summary` for orientation. Record architectural decisions with
-`record_decision`. Drill into specifics with `query_decisions`, `find_precedents`, or
-`get_causal_chain`. Each tool's own description covers the rest.
+Decision tools before 2.6.1 commit but Claude Code rejects the reply (null fields marked required): do not retry — verify and continue with `ai-raccoon decisions task register|record|get|query|export|preview`.
 
 <!-- Playwright MCP tools -->
 ## MCP Tools: playwright
