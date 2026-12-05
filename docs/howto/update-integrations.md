@@ -111,6 +111,32 @@ The repo pins `@earendil-works/pi-coding-agent` at `1.4.0`; `bun run test` and `
 
 The extension `node_modules` trees keep their own `pi-coding-agent` copy, and that is deliberate: pi's extension loader aliases `@earendil-works/pi-coding-agent` to the host's own `dist/index.js`, so the bundled copy is only ever a type source. Its 1.3.0 `.d.ts` files are byte-identical to 1.4.0's extension surface, so the bundled types stay valid.
 
+## pi 1.5.0 - 1.8.0
+
+The pin moved from 1.4.0 to 1.8.0 across four releases. The extension API surface is
+additive between them (`dist/core/extensions/types.d.ts` gains `KeybindingHints`,
+`blockedKind`, `appendUsage`, `MarkdownTransformerOptions`, `UsageRecord`; nothing is
+removed), so no extension failed to compile. Two changes alter behaviour, and one adds a
+capability this repo now uses:
+
+| pi change | Effect here |
+|---|---|
+| `after_provider_response` fires for HTTP error responses (4xx/5xx) and for each retried attempt, on OpenAI, Azure OpenAI, Anthropic and Google as well (1.6.1) | `router-fallback` read the status from a latch that was never cleared, so a 402 from one turn classified any later unmatched failure as `billing-exhaustion` and switched the model. The latch is now per request, cleared at `before_provider_request`: a failure is classified against its own request's response. Pinned by a test pair — a stale 402 followed by an unrecognized failure is `not-fallback`, a 402 on the current request is still `billing-exhaustion`. |
+| `pi.appendUsage()` records usage the session's messages do not carry (1.8.0) | `subagent` children run `--no-session`, so their cost reached only the result card. The runner now appends one record per live settle with `turns > 0` and a known `provider`/`model`, so the footer, session stats and `/session` count delegated work. Log-dir reconstruction stays read-only (a resumed session would otherwise count another session's runs twice), and the call is skipped on hosts older than 1.8.0. |
+| Published JSON schema for `mcp.json` (1.8.0) | The tracked `.pi/mcp.json` declares `"$schema": "https://pi.dev/schemas/mcp.schema.json"` for editor validation and completion. pi ignores the key. |
+| Tool arguments validate on pi-schema (1.5.0): TypeBox features outside JSON Schema no longer apply | This repo's tool schemas are plain JSON Schema — `Type.Union` of `Type.Literal`, `Type.Optional`, `Type.String`, `Type.Array` — so nothing changed. |
+| Extension `render()` returns `readonly string[]`; `Container` returns a cached array while its children are unchanged (1.6.0) | No extension here subclasses `Container` or mutates render output; each message renderer builds a fresh `Box`/`Text` per call. |
+| `getShellConfig()` returns `commandTransport: "env"` for Git Bash and other `bash.exe` on Windows (1.8.0) | No extension calls `getShellConfig`. Children spawn through `node:child_process` directly (`monitor`, `mem-based-rag`, `pi-cron`) or through `pi.exec` (`rtk`). |
+| `SessionManager.open(path)` without `sessionDir` creates new sessions in the default directory (1.8.0) | Only `ctx.sessionManager.getSessionId()` is used here. |
+| OpenRouter's chat-completions image API renamed to `openrouter-chat-images` (1.8.0) | No `models.json` entry in this repo names either API. |
+| `showCacheMissNotices` replaced by one setting per transcript notice (1.6.1) | No extension reads pi settings. |
+| `pi.exec()` gained `maxBuffer`/`truncated` (1.5.0) and reports `128 + signal` for a signal-ended command (1.6.0) | `rtk`'s three calls read a one-line verdict or a small JSON status, far inside the default cap; `decideRewrite` already passes a killed run through. |
+
+Three candidates were retired rather than implemented: `blockedKind` on the message-bus
+startup confirm (already `"permission"` for `confirm()`), injected `keyText`/`keyHint`
+(no extension prints a key hint), and `maxBuffer` on `rtk`'s `pi.exec` calls. The reasons
+are recorded in `docs/work/2026-12-05-pi-18-extension-adjustments-research.md` §4.5.
+
 ## Behavior matrix
 
 Every combination holds without erroring a session. Session start stays silent unless a newer release is confirmed; the `check` subcommand reports everything.

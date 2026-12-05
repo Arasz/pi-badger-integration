@@ -61,7 +61,6 @@ describe("pi MCP config (.pi/mcp.json)", () => {
 			const text = JSON.stringify([server.command, server.args, server.cwd]);
 			expect(text, `${name} command/args/cwd`).not.toMatch(/\$\{[^}]+\}/);
 		}
-		expect(servers["semantica"].command).toBe("~/.local/bin/semantica-mcp");
 	});
 
 	test("a user-scoped server stays out of the project configs", () => {
@@ -80,12 +79,6 @@ describe("pi MCP config (.pi/mcp.json)", () => {
 		const scriptPath = taskGraph.args?.[2];
 		expect(scriptPath).toBeDefined();
 		expect(existsSync(join(root, scriptPath as string)), `the pinned script exists: ${scriptPath}`).toBe(true);
-	});
-
-	test("env values pass through unchanged (SEMANTICA_DISABLE_PROGRESS=1)", () => {
-		expect(piServers()["semantica"].env).toEqual({
-			SEMANTICA_DISABLE_PROGRESS: "1",
-		});
 	});
 
 	test("code-review-graph and playwright keep command/args verbatim", () => {

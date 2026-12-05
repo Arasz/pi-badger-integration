@@ -260,6 +260,39 @@ describe("W1: message_end never acts — returns undefined, zero setModel", () =
     expect(h.setModel.calls).toHaveLength(0);
   });
 
+  test("a new request clears a stale 402 before an unrecognized failure", async () => {
+    const h = makeHarness({ seam: { decide: [tryTarget(GEMINI)] } });
+    const ctx = h.ctx();
+    const failure = { stopReason: "error", errorMessage: "some unrecognized gateway wording" };
+    await fire(h.pi, "after_provider_response", { type: "after_provider_response", status: 402, headers: {} }, ctx);
+    await fire(h.pi, "before_provider_request", { type: "before_provider_request", payload: {} }, ctx);
+    await fire(h.pi, "message_end", { type: "message_end", message: assistant(failure) }, ctx);
+    await fire(h.pi, "agent_end", agentEndEvent(failure), ctx);
+    await fire(h.pi, "agent_settled", agentSettledEvent(), ctx);
+
+    const command = h.pi.commands.get(ROUTER_FALLBACK_COMMAND) as { handler: (args: string, ctx: unknown) => Promise<void> };
+    await command.handler("status", ctx);
+    expect(h.notices[h.notices.length - 1]!.message).toContain("last failure: not-fallback");
+    expect(h.setModel.calls).toHaveLength(0);
+    expect(sentNotices(h.pi)).toHaveLength(0);
+  });
+
+  test("a current 402 still classifies an unrecognized failure as billing-exhaustion", async () => {
+    const h = makeHarness({ seam: { decide: [tryTarget(GEMINI)] } });
+    const ctx = h.ctx();
+    const failure = { stopReason: "error", errorMessage: "some unrecognized gateway wording" };
+    await fire(h.pi, "after_provider_response", { type: "after_provider_response", status: 402, headers: {} }, ctx);
+    await fire(h.pi, "message_end", { type: "message_end", message: assistant(failure) }, ctx);
+    await fire(h.pi, "agent_end", agentEndEvent(failure), ctx);
+    await fire(h.pi, "agent_settled", agentSettledEvent(), ctx);
+
+    const command = h.pi.commands.get(ROUTER_FALLBACK_COMMAND) as { handler: (args: string, ctx: unknown) => Promise<void> };
+    await command.handler("status", ctx);
+    expect(h.notices[h.notices.length - 1]!.message).toContain("last failure: billing-exhaustion");
+    expect(h.setModel.calls.map((call) => call.model)).toEqual([GEMINI]);
+    expect(sentNotices(h.pi)[0]!.message.details?.failureKind).toBe("billing-exhaustion");
+  });
+
   test("MUTATION PIN: a message_end handler that calls setModel reddens this row", async () => {
     // Documents the failure mode W1 exists to catch: if the implementation ever
     // switches mid-turn (racing pi's `_handlePostAgentRun` retry/continue), the

@@ -24,7 +24,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { FakeChild } from "./helpers/fake-child.ts";
-import { createFakePi, type FakePiHandler, type FakePiRenderer, type FakePiSentMessage } from "./helpers/fake-pi.ts";
+import { createFakePi, type FakePi, type FakePiHandler, type FakePiRenderer, type FakePiSentMessage } from "./helpers/fake-pi.ts";
 import { AGENTS_DIR, pidAlive } from "../extensions/subagent/index.ts";
 import subagent from "../extensions/subagent/index.ts";
 import { GLOBAL_ID_PATTERN } from "../extensions/subagent/global-id.ts";
@@ -62,6 +62,7 @@ interface Harness {
   renderers: Map<string, FakePiRenderer>;
   sent: FakePiSentMessage[];
   entries: Array<{ customType: string; data: any }>;
+  host: FakePi;
   transitions: Array<{ channel: string; data: any }>;
   children: FakeChild[];
   spawnOptions: Array<{ cwd: string }>;
@@ -71,8 +72,8 @@ interface Harness {
   api: { registry: any } | undefined;
 }
 
-function makeHarness(mode = "tui", deps: Record<string, unknown> = {}): Harness {
-  const pi = createFakePi();
+function makeHarness(mode = "tui", deps: Record<string, unknown> = {}, hostOptions: Parameters<typeof createFakePi>[0] = {}): Harness {
+  const pi = createFakePi(hostOptions);
   const h: Harness = {
     handlers: pi.handlers,
     tools: pi.tools as Map<string, any>,
@@ -80,6 +81,7 @@ function makeHarness(mode = "tui", deps: Record<string, unknown> = {}): Harness 
     renderers: pi.renderers,
     sent: pi.sent,
     entries: pi.entries as Array<{ customType: string; data: any }>,
+    host: pi,
     transitions: pi.transitions as Array<{ channel: string; data: any }>,
     children: [],
     spawnOptions: [],
@@ -248,6 +250,63 @@ describe("row 43 — registration shape", () => {
     expect(typeof snapshot.id).toBe("string");
     expect(typeof snapshot.at).toBe("number");
     expect(snapshot.record).toBeTypeOf("object");
+  });
+});
+
+describe("subagent session usage accounting", () => {
+  const end = {
+    type: "message_end",
+    message: {
+      role: "assistant", provider: "anthropic", model: "claude-test",
+      content: [{ type: "text", text: "accounted answer" }],
+      usage: { input: 10, output: 2, cacheRead: 3, cacheWrite: 1, totalTokens: 99, cost: { total: 0.01 } },
+    },
+  };
+
+  test("wires live runner accounting to the host exactly once", async () => {
+    h = makeHarness();
+    await callDelegate({ agent: "architect", task: "t" }, makeCtx());
+    h.children[0]!.emitEvent(end);
+    expect(h.host.usageRecords).toHaveLength(0);
+    h.children[0]!.exit(0);
+    h.children[0]!.emit("close", 0, null);
+    expect(h.host.usageRecords).toEqual([{
+      kind: "subagent", note: "architect", provider: "anthropic", model: "claude-test",
+      usage: {
+        input: 10, output: 2, cacheRead: 3, cacheWrite: 1, totalTokens: 12,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+      },
+    }]);
+    expect(h.sent).toHaveLength(1);
+    fireSessionShutdown();
+  });
+
+  test("an older host without appendUsage completes silently without accounting", async () => {
+    h = makeHarness("tui", {}, { appendUsage: false });
+    expect("appendUsage" in h.host).toBe(false);
+    await callDelegate({ agent: "architect", task: "t" }, makeCtx());
+    const noticesBeforeSettle = [...h.notifications];
+    h.children[0]!.emitEvent(end);
+    expect(() => h.children[0]!.exit(0)).not.toThrow();
+    expect(h.host.usageRecords).toHaveLength(0);
+    expect(h.notifications).toEqual(noticesBeforeSettle);
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.message.content).toContain("accounted answer");
+    fireSessionShutdown();
+  });
+
+  test("session-start reconstruction reads attributed child usage without appending it", () => {
+    h = makeHarness();
+    writeLog(runLogDir(h), "d-9", [runHeaderLine("d-9", undefined), SESSION_LINE, JSON.stringify(end), exitLine(0)]);
+    fireSessionStart();
+    fireSessionStart("resume");
+    const reconstructed = h.entries.filter((entry) => entry.customType === "delegation-reconstruction");
+    expect(reconstructed).toHaveLength(2);
+    expect(reconstructed[0]!.data.runs).toEqual([expect.objectContaining({ id: "d-9", state: "completed" })]);
+    expect(h.host.usageRecords).toHaveLength(0);
+    expect(h.children).toHaveLength(0);
+    expect(h.sent).toHaveLength(0);
+    fireSessionShutdown();
   });
 });
 

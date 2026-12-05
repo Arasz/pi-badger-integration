@@ -88,7 +88,7 @@ import { appendIndexEntry } from "./global-index.ts";
 import { projectLogDir, resolveProject } from "./project-key.ts";
 import { DelegationResultCache } from "./result-cache.ts";
 import { registerDelegationQueue, type DelegationQueueOpts } from "./delegation-queue.ts";
-import { type AgentToolUpdateCallback, type ExtensionAPI, parseFrontmatter } from "@earendil-works/pi-coding-agent";
+import { type AgentToolUpdateCallback, type ExtensionAPI, type UsageRecord, parseFrontmatter } from "@earendil-works/pi-coding-agent";
 import { Type, type Static } from "typebox";
 
 /** The tool the LLM calls. Also excluded from the child, so a delegation cannot re-delegate. */
@@ -966,6 +966,7 @@ export default function (pi: ExtensionAPI, deps: SubagentDeps = {}) {
     ...(deps.now ? { now } : {}),
     ...(deps.runWatchdogMs !== undefined ? { runWatchdogMs: deps.runWatchdogMs } : {}),
     logSink,
+    ...(typeof pi.appendUsage === "function" ? { appendUsage: (record: UsageRecord) => pi.appendUsage(record) } : {}),
     notifyComplete: deliverNote,
     onUpdate: (progress) => {
       latestProgress.set(progress.id, progress);

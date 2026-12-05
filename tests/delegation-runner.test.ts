@@ -12,6 +12,7 @@
 import { describe, expect, test } from "bun:test";
 import { tmpdir } from "node:os";
 import { FakeChild } from "./helpers/fake-child.ts";
+import { createFakePi } from "./helpers/fake-pi.ts";
 import { PEEK_PREVIEW_MAX_CHARS } from "../extensions/subagent/delegation-core.ts";
 import {
   DelegationRegistry,
@@ -143,6 +144,87 @@ function expectStarted(outcome: StartOutcome): DelegationReceipt {
   if (!outcome.ok) throw new Error(`expected an admitted start, got: ${outcome.reason}`);
   return outcome;
 }
+
+describe("live settled subagent usage", () => {
+  function attributedEnd(provider?: string, model?: string): Record<string, unknown> {
+    return {
+      type: "message_end",
+      message: {
+        role: "assistant", provider, model, content: [{ type: "text", text: "done" }],
+        usage: { input: 3, output: 1, cacheRead: 1, cacheWrite: 1, totalTokens: 99, cost: { total: 0.005 } },
+      },
+    };
+  }
+
+  test("appends one accumulated record at settle using the last assistant attribution", async () => {
+    const pi = createFakePi();
+    const h = makeRunner({ appendUsage: (record) => pi.appendUsage!(record) });
+    const handle = h.runner.run(runRequest());
+    const child = h.children[0]!;
+    child.emitEvent({ type: "message_end", message: {
+      role: "assistant", provider: "first-provider", model: "first-model",
+      usage: { input: 7, output: 1, cacheRead: 2, cacheWrite: 0, cost: { total: 0.005 } },
+    } });
+    child.emitEvent(attributedEnd("anthropic", "claude-test"));
+    child.emitEvent({ type: "message_end", message: { role: "user", provider: "wrong", model: "wrong" } });
+    expect(pi.usageRecords).toHaveLength(0);
+    child.exit(0);
+    child.emit("close", 0, null);
+    handle.abort();
+    await handle.done;
+    expect(pi.usageRecords).toEqual([{
+      kind: "subagent", note: "architect", provider: "anthropic", model: "claude-test",
+      usage: {
+        input: 10, output: 2, cacheRead: 3, cacheWrite: 1, totalTokens: 12,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+      },
+    }]);
+    expect(h.notes).toHaveLength(1);
+  });
+
+  test.each(["no-turns", "no-provider", "no-model", "last-unattributed"])("skips %s at live settle", async (scenario) => {
+    const pi = createFakePi();
+    const h = makeRunner({ appendUsage: (record) => pi.appendUsage!(record) });
+    const handle = h.runner.run(runRequest());
+    const child = h.children[0]!;
+    if (scenario === "no-turns") {
+      child.emitEvent({ type: "message_update", provider: "anthropic", model: "claude-test", usage: { input: 100 } });
+    } else {
+      if (scenario === "last-unattributed") child.emitEvent(attributedEnd("anthropic", "claude-test"));
+      child.emitEvent(attributedEnd(scenario === "no-model" ? "anthropic" : undefined, scenario === "no-provider" ? "claude-test" : undefined));
+    }
+    child.exit(0);
+    const record = await handle.done;
+    expect(record.state).toBe("completed");
+    expect(record.usage?.turns).toBe(scenario === "no-turns" ? 0 : scenario === "last-unattributed" ? 2 : 1);
+    expect(pi.usageRecords).toHaveLength(0);
+  });
+
+  test.each(["abort", "killImmediate", "spawnError"])("records consumed usage on %s without a second append on late close", async (settle) => {
+    const pi = createFakePi();
+    const h = makeRunner({ appendUsage: (record) => pi.appendUsage!(record) });
+    const handle = h.runner.run(runRequest());
+    const child = h.children[0]!;
+    child.emitEvent(attributedEnd("anthropic", "claude-test"));
+    if (settle === "spawnError") child.emit("error", new Error("child failed"));
+    else if (settle === "abort") handle.abort();
+    else handle.killImmediate();
+    child.exit(1, settle === "killImmediate" ? "SIGKILL" : null);
+    const record = await handle.done;
+    expect(record.state).toBe(settle === "spawnError" ? "failed" : "aborted");
+    expect(pi.usageRecords).toHaveLength(1);
+    expect(pi.usageRecords[0]?.usage.totalTokens).toBe(4);
+  });
+
+  test("a runner without an accounting sink still settles consumed usage", async () => {
+    const h = makeRunner();
+    const handle = h.runner.run(runRequest());
+    h.children[0]!.emitEvent(attributedEnd("anthropic", "claude-test"));
+    h.children[0]!.exit(0);
+    expect((await handle.done).usage?.turns).toBe(1);
+    expect(h.notes).toHaveLength(1);
+  });
+});
 
 // ------------------------------------------------------------------ rows 23–25: receipt before exit
 
