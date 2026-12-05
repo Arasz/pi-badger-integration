@@ -1,0 +1,116 @@
+{
+  "_comment": "Reviewed plan for task pbi-pi-18-extension-dependency-adjustments. One PR, one commit per step, every commit green. Recorded in the task-graph server at revision 0 (hash 4521d3ca).",
+  "task_id": "pbi-pi-18-extension-dependency-adjustments",
+  "loop": "low",
+  "research_ref": "docs/work/2026-12-05-pi-18-extension-adjustments-research.md",
+  "decision_ref": "docs/work/2026-12-05-pi-18-extension-adjustments-adr.md",
+  "review": {
+    "lane": "code-reviewer",
+    "must_findings_folded": [
+      "The pin bump precedes the subagent test/implementation step, so pi.appendUsage types exist when its tests are written.",
+      "No intermediate red commit: each step's test is written and seen failing before its fix, and both land in one green commit.",
+      "bun run typecheck runs immediately after the pin bump, not only at the join.",
+      "Acceptance checks use `&&`-joined rg predicates so a partial match cannot pass."
+    ]
+  },
+  "steps": [
+    {
+      "id": "record-research-adr-plan",
+      "goal": "Commit the research record, the decision record and the reviewed plan.",
+      "effort": "low",
+      "persona": "architect",
+      "depends_on": [],
+      "files": [
+        "docs/work/2026-12-05-pi-18-extension-adjustments-research.md",
+        "docs/work/2026-12-05-pi-18-extension-adjustments-adr.md",
+        "docs/plans/2026-12-05-pi-18-extension-adjustments.plan.json"
+      ],
+      "acceptance_criteria": [
+        "docs-commit",
+        "adr-names-decisions"
+      ]
+    },
+    {
+      "id": "pi-18-pin-and-mcp-schema",
+      "goal": "Adopt pi 1.8.0 as the pinned contract and declare the published MCP schema, suite green at this commit.",
+      "effort": "medium",
+      "persona": "api-engineer",
+      "depends_on": [
+        "record-research-adr-plan"
+      ],
+      "files": [
+        "package.json",
+        "bun.lock",
+        ".pi/mcp.json"
+      ],
+      "acceptance_criteria": [
+        "pin-and-lock",
+        "typecheck-after-bump",
+        "suite-after-bump",
+        "version-untouched"
+      ]
+    },
+    {
+      "id": "router-fallback-latch-reset",
+      "goal": "Clear the router-fallback provider-status/header latch per request, proven by a test that fails without the fix.",
+      "effort": "medium",
+      "persona": "api-engineer",
+      "depends_on": [
+        "pi-18-pin-and-mcp-schema"
+      ],
+      "files": [
+        "extensions/router-fallback/index.ts",
+        "tests/router-fallback/router-fallback-extension.test.ts",
+        "docs/reference/extension-catalog.md"
+      ],
+      "acceptance_criteria": [
+        "latched-402-not-fallback",
+        "latch-reset-observed-red",
+        "router-suites-green",
+        "catalog-current-request"
+      ]
+    },
+    {
+      "id": "subagent-append-usage",
+      "goal": "Record each live-settled delegation's child usage into the parent session with pi.appendUsage, with the skip cases pinned by tests.",
+      "effort": "high",
+      "persona": "api-engineer",
+      "depends_on": [
+        "router-fallback-latch-reset"
+      ],
+      "files": [
+        "extensions/subagent/delegation-core.ts",
+        "extensions/subagent/delegation-runner.ts",
+        "extensions/subagent/index.ts",
+        "tests/helpers/fake-pi.ts",
+        "tests/delegation-core.test.ts",
+        "tests/delegation-runner.test.ts",
+        "tests/subagent-extension.test.ts",
+        "docs/reference/extension-catalog.md"
+      ],
+      "acceptance_criteria": [
+        "append-once-shape",
+        "append-skip-cases",
+        "append-tests-observed-red",
+        "catalog-subagent-usage"
+      ]
+    },
+    {
+      "id": "integration-notes-and-join",
+      "goal": "Publish the pi 1.5.0-1.8.0 integration notes and prove the combined change with the join gates.",
+      "effort": "medium",
+      "persona": "api-engineer",
+      "depends_on": [
+        "subagent-append-usage"
+      ],
+      "files": [
+        "docs/howto/update-integrations.md"
+      ],
+      "acceptance_criteria": [
+        "notes-section",
+        "join-typecheck",
+        "join-touched-suites"
+      ]
+    }
+  ]
+}
