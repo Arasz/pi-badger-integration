@@ -288,7 +288,7 @@ now serves. Throttle (429 / rate-limit without billing text) never switches mode
 holds silently and pi's native retry owns the wait (the selector's `wait` branch stays
 unit-tested policy, never a live path). Request-side failures (400/403/404) and
 context overflow never trigger anything. Detection reads the folded
-`AssistantMessage.errorMessage` plus the last `after_provider_response` status (substring +
+`AssistantMessage.errorMessage` plus the current request's `after_provider_response` status (substring +
 status-prefix matching only — bodies truncate, so exact shapes are never matched); the
 switch itself happens at `agent_end`/`agent_settled`, never mid-turn.
 

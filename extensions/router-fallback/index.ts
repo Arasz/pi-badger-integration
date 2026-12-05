@@ -632,6 +632,9 @@ export default function (pi: ExtensionAPI, deps: RouterFallbackDeps = {}) {
   });
 
   pi.on("before_provider_request", (event) => {
+    // The response latch is per request, not per episode: retries must not inherit stale responses.
+    lastStatus = undefined;
+    lastHeaders = undefined;
     // Tag-only: mark the payload of the in-flight fallback attempt, never block.
     if (inFlight !== undefined) {
       const payload = (event as { payload?: unknown }).payload;
