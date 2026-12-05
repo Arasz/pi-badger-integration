@@ -16,6 +16,7 @@
 import { spawn as nodeSpawn } from "node:child_process";
 import {
   applyUsage,
+  buildUsageRecord,
   clampRunTimeoutMs,
   clampRunWatchdogMs,
   DEFAULT_TEE_CAP_BYTES,
@@ -361,6 +362,8 @@ export interface RunnerDeps {
   escalateAfterMs?: number;
   logSink?: LogSinkFactory;
   notifyComplete?: (note: DelegationNote) => void;
+  /** Accounting sink for one attributed usage record per live settle. */
+  appendUsage?: (record: NonNullable<ReturnType<typeof buildUsageRecord>>) => void;
   onUpdate?: (progress: DelegationProgress) => void;
   /** Injectable warning hook — a log-sink failure warns exactly once per run (T62). */
   warn?: (message: string) => void;
@@ -442,6 +445,8 @@ interface RunState {
   request: RunRequest;
   record: DelegationRecord;
   usage: DelegationUsage;
+  provider?: string;
+  model?: string;
   /** Display floor from message_update cumulative reports; the settled record never uses it. */
   liveUsage: DelegationUsage;
   events: ChildEvent[];
@@ -654,6 +659,10 @@ export class DelegationRunner {
       state.record.answerPreview = capTail(`${state.record.answerPreview ?? ""}${previewChunk}`, PEEK_PREVIEW_MAX_CHARS);
     }
     applyUsage(state.usage, event);
+    if (event.type === "message_end" && event.message?.role === "assistant") {
+      state.provider = event.message.provider;
+      state.model = event.message.model;
+    }
     applyLiveUsage(state.liveUsage, event); // display floor: cumulative provider reports (see core)
     state.record.usage = applyLiveUsage({ ...state.usage }, event); // live view — settle overwrites with the sum
     const activity = deriveActivity(event);
@@ -943,6 +952,8 @@ export class DelegationRunner {
     }
     state.record.endedAt = this.now();
     state.record.usage = { ...state.usage };
+    const usageRecord = buildUsageRecord(state.record.agent, state.usage, state.provider, state.model);
+    if (usageRecord) this.deps.appendUsage?.(usageRecord);
     this.deps.onSettle?.(state.record); // synchronous: the registry releases admission and dequeues here (row 39)
     state.deferred.resolve({ ...state.record, usage: { ...state.usage } });
     this.notify(state);

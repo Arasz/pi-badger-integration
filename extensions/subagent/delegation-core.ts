@@ -37,6 +37,8 @@ export interface ChildUsage {
 /** The parts of a child message this core reads; everything else passes through untouched. */
 export interface ChildMessage {
   role?: string;
+  provider?: string;
+  model?: string;
   content?: Array<{ type?: string; text?: string }>;
   usage?: ChildUsage;
   /** How the assistant turn ended ("stop", "error", "aborted"). */
@@ -136,6 +138,25 @@ export function applyLiveUsage(live: DelegationUsage, event: ChildEvent): Delega
   live.cost = Math.max(live.cost, u.cost?.total || 0);
   live.contextTokens = Math.max(live.contextTokens, u.totalTokens || 0);
   return live;
+}
+
+/** Build one attributed accounting record from completed child turns; skip unknown attribution. */
+export function buildUsageRecord(agent: string, usage: DelegationUsage, provider?: string, model?: string) {
+  if (usage.turns <= 0 || !provider || !model) return undefined;
+  return {
+    kind: "subagent" as const,
+    note: agent,
+    provider,
+    model,
+    usage: {
+      input: usage.input,
+      output: usage.output,
+      cacheRead: usage.cacheRead,
+      cacheWrite: usage.cacheWrite,
+      totalTokens: usage.input + usage.output,
+      cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: usage.cost },
+    },
+  };
 }
 
 // ------------------------------------------------------------------ lifecycle states

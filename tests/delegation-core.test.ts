@@ -8,6 +8,7 @@
  */
 
 import { describe, expect, test } from "bun:test";
+import * as delegationCore from "../extensions/subagent/delegation-core.ts";
 import {
   type ChildEvent,
   type AdmissionCaps,
@@ -146,6 +147,31 @@ describe("applyUsage (rows 11–13)", () => {
       const before = { ...acc };
       applyUsage(acc, parse(JSON.stringify({ type: "message_end", message: { role, content: [] } })));
       expect(acc).toEqual(before);
+    }
+  });
+});
+
+describe("subagent usage record", () => {
+  const usage = { input: 10, output: 2, cacheRead: 3, cacheWrite: 1, cost: 0.01, contextTokens: 99, turns: 2 };
+
+  test("maps accumulated usage to pi's accounting shape without inventing provider costs", () => {
+    expect(delegationCore.buildUsageRecord("architect", usage, "anthropic", "claude-test")).toEqual({
+      kind: "subagent",
+      note: "architect",
+      provider: "anthropic",
+      model: "claude-test",
+      usage: {
+        input: 10, output: 2, cacheRead: 3, cacheWrite: 1, totalTokens: 12,
+        cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0.01 },
+      },
+    });
+    expect(usage.contextTokens).toBe(99);
+  });
+
+  test("skips zero turns and missing or empty attribution", () => {
+    expect(delegationCore.buildUsageRecord("architect", { ...usage, turns: 0 }, "anthropic", "claude-test")).toBeUndefined();
+    for (const [provider, model] of [[undefined, "claude-test"], ["anthropic", undefined], ["", "claude-test"], ["anthropic", ""]]) {
+      expect(delegationCore.buildUsageRecord("architect", usage, provider, model)).toBeUndefined();
     }
   });
 });

@@ -150,6 +150,10 @@ Checking on delegations:
   current activity, usage, trailing `session <id>` when known) plus a queued count, cleared
   when the session's runs end. Completion cards and delegate receipts likewise carry
   `session <id>` when the delegating session is known.
+- **Session accounting**: when the host exposes `appendUsage`, live settled child usage
+  enters session accounting (the footer and `/session`) once per run. The child must have
+  completed at least one assistant turn and reported both provider and model. Session-start
+  reconstruction from saved logs never adds usage again.
 - **Logs**: every child's raw JSONL event stream is teed to
   `~/.pi/agent/subagent-logs/projects/<projectKey>/<runId>.jsonl` — a `run` header (runId,
   globalId, sessionId, persona, task, argv, cwd, pid, startedAt), the child's events

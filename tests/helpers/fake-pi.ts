@@ -37,6 +37,7 @@
  */
 
 import { EventEmitter } from "node:events";
+import type { UsageRecord } from "@earendil-works/pi-coding-agent";
 
 export interface FakePiSentMessage {
   message: { customType?: string; content: unknown; display?: boolean; details?: Record<string, unknown> };
@@ -82,6 +83,7 @@ export interface FakePi {
   entryRenderers: Map<string, FakePiRenderer>;
   sent: FakePiSentMessage[];
   entries: Array<{ customType: string; data: unknown }>;
+  usageRecords: UsageRecord[];
   /** Every events.emit, in order — the T60 recording surface. */
   transitions: FakePiEmission[];
   /** Every events.on subscription, in order, per channel. */
@@ -101,9 +103,10 @@ export interface FakePi {
   on(name: string, handler: FakePiHandler): void;
   sendMessage(message: FakePiSentMessage["message"], options?: FakePiSentMessage["options"]): void;
   appendEntry(customType: string, data?: unknown): void;
+  appendUsage?: (record: UsageRecord) => void;
 }
 
-export function createFakePi(options: { now?: number } = {}): FakePi {
+export function createFakePi(options: { now?: number; appendUsage?: boolean } = {}): FakePi {
   const handlers = new Map<string, FakePiHandler[]>();
   const tools = new Map<string, { name: string } & Record<string, unknown>>();
   const commands = new Map<string, unknown>();
@@ -111,6 +114,7 @@ export function createFakePi(options: { now?: number } = {}): FakePi {
   const entryRenderers = new Map<string, FakePiRenderer>();
   const sent: FakePiSentMessage[] = [];
   const entries: Array<{ customType: string; data: unknown }> = [];
+  const usageRecords: UsageRecord[] = [];
   const transitions: FakePiEmission[] = [];
   const subscriptions: FakePiSubscription[] = [];
   const clock = new FakeClock(options.now);
@@ -127,6 +131,8 @@ export function createFakePi(options: { now?: number } = {}): FakePi {
     entryRenderers,
     sent,
     entries,
+    usageRecords,
+    ...(options.appendUsage === false ? {} : { appendUsage: (record: UsageRecord) => { usageRecords.push(record); } }),
     transitions,
     subscriptions,
     clock,
