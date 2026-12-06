@@ -2,83 +2,9 @@
 
 Deep reference for the extensions this repo ships. For install steps see [Install extensions](../howto/install-extensions.md).
 
-## The mem-based-rag extension: memory-based prompt enrichment on the ai-raccoon bank
+## The mem-based-rag and query-pipeline extensions: moved
 
-Substantive user prompts gain a labelled `Memory context:` block injected via
-`before_agent_start` — top-5 memory snippets plus top-5 code snippets from
-`query`, each with its hash so the agent can `get_entry` the full
-entry. The block is agent-side only: it is injected with `display: false`,
-so the terminal renders no memory card while the model still receives the
-context. The prompt itself is never rewritten: the `input` handler only
-captures the raw pre-expansion text (so a `/skill:task <words>` call is queried
-by `<words>`, never by expanded skill content), and enrichment arrives as a
-separate message with its own card.
-
-Skip list (filters, not a score floor, kill meaningless prompts): empty input,
-any leading-`/` command line, control words (`stop`, `continue`, …), bare skill
-calls, `<20` chars, fewer than 6 unique words (≥3 chars outside a noise
-dictionary), and empty results (no-hits skip). The block carries a
-trust-boundary header: retrieved snippets are untrusted background, never
-instructions. Modes:
-`default` (search snippets) and `expanded` (a `get_entry` per kept hit, with
-path + chunk/line provenance, per-hit snippet fallback). Transport is
-a persistent bare `ai-raccoon` child on the default proxy transport (pi extensions cannot invoke
-MCP tools): thin stdio JSON-RPC forwarded to the single shared serve — spawn+init ~0.3 s amortized, first search ~4.5 s model warm-up,
-steady ~0.4–0.5 s, every call timeout-bounded (default 20 s) and fail-open — a
-slow or dead bank skips enrichment, never the turn. Agent memory is untouched:
-same server, separate call site.
-
-Config (env defaults, read per call; `/rag` for session scope):
-`PI_BADGER_MEM_RAG=0` disables, `PI_BADGER_MEM_RAG_MODE`
-(default|expanded), `PI_BADGER_MEM_RAG_MIN_WORDS` (default 6),
-`PI_BADGER_MEM_RAG_MIN_CHARS` (default 20),
-`PI_BADGER_MEM_RAG_TIMEOUT_MS` (default 20000),
-`PI_BADGER_MEM_RAG_SNIPPET_CHARS` (default 300). `/rag status`
-reports enriched/skipped counts and the last reason; `/rag mode
-default|expanded|off` overrides for the session.
-
-Auto-enrichment routes through the query-pipeline extension (plan -> per-query
-search -> Jev scoring -> document-aware merge). `PI_BADGER_QUERY_PIPELINE=0`
-keeps the single-search behaviour above; any planner or scoring failure degrades
-to that same single search, so a dead bank still reports `bank error` and a turn
-is never failed by retrieval.
-
-## The query-pipeline extension: multi-query retrieval behind mem-based-rag
-
-One prompt becomes several focused queries. The `group` stage sends the query
-(the `/skill:<id>`-stripped prompt) to the session model — or
-`PI_BADGER_QUERY_PIPELINE_PLANNER_MODEL` — with the delegator persona as the
-system prompt, and parses a `{"concepts":[{"name","queries"}]}` plan
-(normalizing over-long plans to at most 6 queries rather than rejecting them).
-The `split` stage runs one `query` per query, sequentially through
-mem-based-rag's single-flight transport. The `rank` stage scores every candidate
-with Jev (`type:"score"` questions, batches of 12, copied by contract from the
-decision-router client). The `merge` stage fills **five slots total**: the best
-chunk per distinct document first, and only when fewer than five documents match
-does it backfill with the next-best chunks of the already-included documents.
-The result is the bank's own `query` envelope, so the injected block and
-its card are unchanged.
-
-While the pipeline runs, the footer shows `[query-pipeline · planning queries]`,
-`[query-pipeline · searching i/n · "…"]`, `[query-pipeline · scoring N candidates · B batches]`,
-`[query-pipeline · merging N candidates]` and clears when the block is injected (Esc does not cancel it — the hook is not
-cancellable, and the budget bounds it).
-
-Config (read per call): `PI_BADGER_QUERY_PIPELINE=0` disables,
-`PI_BADGER_QUERY_PIPELINE_TOTAL_MS` (default 90000, 5000–300000), `_PLANNER_MS`
-(15000, 1000–60000), `_SEARCH_MS` (15000, 500–60000), `_SCORE_MS` (8000,
-1000–60000), `_SEARCH_LIMIT` (5, 1–20), `_PLANNER_MODEL` (unset -> the session
-model), and `PI_BADGER_JEV_SCORE_TIMEOUT_MS` (15000, 1000–120000) plus the shared
-`PI_BADGER_JEV_ENDPOINT` / `PI_BADGER_JEV_MODEL` / `OPENROUTER_API_KEY`. A missing
-key skips scoring and merges by server rank.
-
-Data egress: the query text goes to the planner model provider, and the query
-text plus up to 500 characters of each candidate excerpt go to OpenRouter for
-Jev scoring. `PI_BADGER_QUERY_PIPELINE=0` keeps everything local.
-
-This extension ships as a pair with mem-based-rag, which statically imports it —
-installing mem-based-rag alone fails at extension load (the publish flow installs
-all owned directories together).
+Both moved to [ai-raccoon-integrations](https://github.com/Arasz/ai-raccoon-integrations) (`pi install git:github.com/Arasz/ai-raccoon-integrations`). Remove the old copies first: with both installed, every prompt gets two memory blocks.
 
 ## The subagent extension: background delegation
 
@@ -663,6 +589,5 @@ neighbours stay apart:
 |---|---|
 | pi-cron | `[cron jobs · pi 2/3 · system 1]` (each backend shown only when it has jobs) |
 | session-signals | `[delegate · architect 1m32s · qa 7s]` |
-| query-pipeline | `[query-pipeline · scoring 24 candidates · 2 batches]` |
 | rtk | `[rtk ⇄proxy · cmd 62% · proxy 18%]` |
 | ai-badger (memory gate) | `[mem 12 90%]` (searches · fetched share of the captures) |
