@@ -683,9 +683,10 @@ describe("installedMarker: per-install version state for update-check", () => {
 });
 
 describe("extension registry (PKG-4)", () => {
-	test("EXTENSION_DIRS contains query-pipeline", async () => {
+	test("EXTENSION_DIRS no longer lists the RAG extensions (moved to ai-raccoon-integrations)", async () => {
 		const { EXTENSION_DIRS } = await import("../../publish.ts");
-		expect(EXTENSION_DIRS).toContain("query-pipeline");
+		expect(EXTENSION_DIRS).not.toContain("query-pipeline");
+		expect(EXTENSION_DIRS).not.toContain("mem-based-rag");
 	});
 
 	test("every EXTENSION_DIRS entry exists as a canonical directory with an index.ts", async () => {

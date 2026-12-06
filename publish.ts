@@ -80,7 +80,7 @@ export const RETIRED_EXTENSIONS: Readonly<Record<string, string>> = {
 };
 
 /** Directory names under extensions/, each installed as ~/.pi/agent/extensions/<name>/. */
-export const EXTENSION_DIRS = ["pi-cron", "session-signals", "shift-enter-newline", "subagent", "monitor", "router-fallback", "update-check", "message-bus", "mem-based-rag", "task-rename", "decision-router", "query-pipeline", "console-capture", "rtk"] as const;
+export const EXTENSION_DIRS = ["pi-cron", "session-signals", "shift-enter-newline", "subagent", "monitor", "router-fallback", "update-check", "message-bus", "task-rename", "decision-router", "console-capture", "rtk"] as const;
 
 const ROOT = fileURLToPath(new URL(".", import.meta.url));
 const USER_EXTENSIONS_DIR = join(homedir(), ".pi", "agent", "extensions");
