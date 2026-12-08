@@ -2,24 +2,31 @@
  * Native pi message-bus on the ai-badger user-DB backend.
  *
  * What this is: an LLM tool (`message-bus` send/list/check/ack), a human
- * command (`/messages ...`), turn-boundary delivery hooks (session_start +
- * turn_start) and a card renderer — all against the SAME SQLite bus tables the
+ * command (`/messages ...`), turn-boundary hooks (session_start + turn_start)
+ * and a card renderer — all against the SAME SQLite bus tables the
  * `send-message` skill writes (`messages` + `cursors` in the user DB).
+ *
+ * Mail never reaches the agent without a user decision (ADR 2026-12-08): the
+ * startup gate and the adapter's idle-tick gate both offer act / queue /
+ * discard through `ctx.ui.select`. `act` starts a turn, `queue` waits for the
+ * next prompt (`nextTurn`), `discard` sends nothing.
  *
  * Startup gate: session_start reads DIRECT mail only (broadcasts are consumed
  * silently via the cursor landing past MAX), prints a user-only summary via
- * appendEntry (never LLM context), and asks via ctx.ui.confirm before the
- * agent ever sees the mail. A "no" leaves the cursor advanced (marked read).
- * Headless sessions (no confirm surface) surface directs to the agent so mail
- * is never silently consumed. turn_start and `check` keep delivering all mail.
+ * appendEntry (never LLM context), and asks before the agent ever sees the
+ * mail. A "discard" leaves the cursor advanced (marked read). Headless sessions
+ * (no select surface) surface directs to the agent so mail is never silently
+ * consumed. `turn_start` in a UI session appends a user-only reminder and
+ * consumes nothing; headless keeps the in-turn delivery. `check` keeps
+ * delivering all mail on demand, always queued.
  *
  * What this is NOT:
  *   - not a new transport: the backend is ai-badger's bus (badger_store.py's
  *     `messages` DDL); the protocol is multi-agent-communication (ack once,
  *     never reply to an ack);
  *   - not a push waker: idle-session wake stays with the adapter's poll timer
- *     (bus-store.ts/bus-prefilter.ts). These hooks are the turn-boundary seam:
- *     mail is injected as context for a turn that is starting anyway;
+ *     (bus-store.ts/bus-prefilter.ts), which owns the same gate. These hooks are
+ *     the turn-boundary seam;
  *   - not exact python parity: first-read has the 30-minute gate + 16-cap and
  *     lands the cursor past MAX(id) like deliver_for_session, but the
  *     leg-scoped landing for project-less sessions (L1/R1a) is simplified to
@@ -43,20 +50,24 @@ import { Type } from "typebox";
 import {
 	ACK_PREFIX,
 	buildAckContent,
-	buildDirectStartQuestion,
 	buildReplyTargets,
 	composeDeliveryNotice,
 	composeDirectStartNotice,
 	DEFAULT_LIST_DEPTH,
+	decisionFromChoice,
 	filterDirect,
 	formatDropLine,
 	formatIdentityHeader,
 	formatList,
+	gateChoices,
 	isAck,
 	isValidBusId,
+	MAIL_GATE_TIMEOUT_MS,
 	normalizeSendTargets,
+	routeDecision,
 	selfSendWarning,
 	type BusMessage,
+	type MailDecision,
 	type StartupDropStats,
 	unknownTargetWarning,
 } from "./message-bus-core.ts";
@@ -503,8 +514,31 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 
 	const hooksDisabled = (): boolean => env[MESSAGE_BUS_ENV] === "0";
 
-	const sendCard = (content: string, details: Record<string, unknown>, triggerTurn: boolean): void => {
-		pi.sendMessage({ customType: MESSAGE_BUS_CUSTOM_TYPE, content, display: true, details }, { deliverAs: "followUp", triggerTurn });
+	const sendCard = (content: string, details: Record<string, unknown>, decision: MailDecision): void => {
+		const routing = routeDecision(decision);
+		if (routing === null) return; // discard: nothing enters the session
+		pi.sendMessage({ customType: MESSAGE_BUS_CUSTOM_TYPE, content, display: true, details }, routing);
+	};
+
+	/** The only way mail reaches the agent in a UI session: ask, then route the answer.
+	 * An unanswered dialog queues — it must never start a turn by itself. */
+	const canAsk = (ctx: ExtensionContext): boolean =>
+		(ctx as { hasUI?: boolean }).hasUI !== false &&
+		typeof (ctx as unknown as { ui?: { select?: unknown } }).ui?.select === "function";
+
+	/** The one UI predicate, shared in shape with the adapter: `hasUI === false` is headless.
+	 * A UI session without a `select` sink is still a UI session — it queues, it never
+	 * injects mail into a turn. */
+	const uiSession = (ctx: ExtensionContext): boolean => (ctx as { hasUI?: boolean }).hasUI !== false;
+
+	const askDecision = async (ctx: ExtensionContext, title: string): Promise<MailDecision> => {
+		try {
+			const select = (ctx as unknown as { ui: { select: (title: string, choices: string[], opts?: { timeout?: number }) => Promise<string | undefined> } }).ui.select;
+			return decisionFromChoice(await select(title, gateChoices(), { timeout: MAIL_GATE_TIMEOUT_MS }));
+		} catch {
+			// a torn-down UI or an older client: the mail stays queued, never lost
+			return "queue";
+		}
 	};
 
 	/** Inbox membership: only messages addressed to this session can be acked (protocol: ack what you received). */
@@ -515,7 +549,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 
 	/** Shared check: deliver + card when there is new mail. Returns human text
 	 * with the identity header first (P2 co-order: header → body). */
-	const runCheck = (ctx: ExtensionContext, triggerTurn: boolean): { text: string; cursor: number } => {
+	const runCheck = (ctx: ExtensionContext, decision: MailDecision): { text: string; cursor: number } => {
 		const sessionId = resolveSid(ctx);
 		if (!sessionId) return { text: "message-bus unavailable: no session id (sessionManager.getSessionId() answered empty)", cursor: 0 };
 		let store: BusStore;
@@ -541,7 +575,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		}
 		if (result.messages.length === 0) return { text: `${header}\nno new messages.`, cursor: result.cursor };
 		const notice = `${header}\n${composeDeliveryNotice(result.messages)}`;
-		sendCard(notice, { kind: "delivery", count: result.messages.length, ids: result.messages.map((m) => m.id) }, triggerTurn);
+		sendCard(notice, { kind: "delivery", count: result.messages.length, ids: result.messages.map((m) => m.id) }, decision);
 		return { text: notice, cursor: result.cursor };
 	};
 
@@ -561,7 +595,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			return { text: `message-bus unavailable: ${error instanceof Error ? error.message : String(error)}`, cursor: 0 };
 		}
 		const peek = store.peekForSession;
-		if (!peek) return runCheck(ctx, false);
+		if (!peek) return runCheck(ctx, "act");
 		const projectId = resolvePid(ctx);
 		const header = formatIdentityHeader(sessionId, projectId);
 		let preview: { messages: BusMessage[]; cursor: number };
@@ -577,10 +611,10 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			}
 			return { text: `message-bus check failed (mail stays queued): ${error instanceof Error ? error.message : String(error)}`, cursor };
 		}
-		if (preview.messages.length === 0) return runCheck(ctx, false);
+		if (preview.messages.length === 0) return runCheck(ctx, "act");
 		const notice = `${header}\n${composeDeliveryNotice(preview.messages)}`;
 		try {
-			sendCard(notice, { kind: "delivery", count: preview.messages.length, ids: preview.messages.map((m) => m.id) }, false);
+			sendCard(notice, { kind: "delivery", count: preview.messages.length, ids: preview.messages.map((m) => m.id) }, "act");
 		} catch (error) {
 			console.error("ai-badger message-bus: hook card rejected — fail-open, cursor held for redelivery", error);
 			let cursor = 0;
@@ -639,30 +673,39 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		} catch (error) {
 			return `message-bus unavailable: ${error instanceof Error ? error.message : String(error)}`;
 		}
-		// A1: on stores with the peek seam, read WITHOUT advancing so the card is
-		// accepted before the cursor passes it; the cursor settles after the post
-		// (or after a "no"). Old stores keep deliver-then-post, byte for byte.
+		// A1: on stores with the peek seam, read WITHOUT advancing so the headless card is
+		// accepted before the cursor passes it; the cursor settles after the post. The UI
+		// gate consumes BEFORE it asks (S1: one surface, one card), so there the settle
+		// happens first. Old stores keep deliver-then-post, byte for byte.
 		const peekDirect = store.peekDirectForSession;
-		let cardRejected = false;
 		const settleCursor = (): void => {
-			if (!peekDirect || cardRejected) return;
+			if (!peekDirect) return;
 			try {
 				deliverDirectBatch(store, sessionId, resolvePid(ctx));
 			} catch (error) {
 				console.error("ai-badger message-bus: startup cursor advance failed — fail-open, next turn redelivers", error);
 			}
 		};
-		const postStartupCard = (directs: BusMessage[], ids: number[]): void => {
+		const postStartupCard = (directs: BusMessage[], ids: number[], decision: MailDecision): void => {
+			const details = { kind: "delivery", count: directs.length, ids };
 			if (!peekDirect) {
 				// old path: a throw propagates to the session_start guard, as before
-				sendCard(composeDeliveryNotice(directs), { kind: "delivery", count: directs.length, ids }, true);
+				sendCard(composeDeliveryNotice(directs), details, decision);
 				return;
 			}
 			try {
-				sendCard(composeDeliveryNotice(directs), { kind: "delivery", count: directs.length, ids }, true);
+				sendCard(composeDeliveryNotice(directs), details, decision);
 			} catch (error) {
-				cardRejected = true;
-				console.error("ai-badger message-bus: startup card rejected — fail-open, cursor held for redelivery", error);
+				// The cursor has already moved in the gate path, so there is no redelivery to
+				// fall back on: retry once without a turn, then say where the mail went.
+				try {
+					sendCard(composeDeliveryNotice(directs), details, "queue");
+				} catch {
+					console.error(
+						"ai-badger message-bus: startup card rejected and the batch is already marked read — read it from /messages",
+						error,
+					);
+				}
 			}
 		};
 		let batch: { messages: BusMessage[]; cursor: number; droppedDirects?: number; droppedBroadcasts?: number };
@@ -673,6 +716,9 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			return `message-bus startup check failed (mail stays queued): ${error instanceof Error ? error.message : String(error)}`;
 		}
 		const directs = batch.messages;
+		// Acks are terminal by protocol: the startup gate drops them exactly as the adapter's
+		// tick does — marked read, no card, no dialog (MUST-1).
+		const actionable = directs.filter((m) => !isAck(m.content));
 		// P4: present counts or unknown (old stores) — unknown keeps today's
 		// silence, never a zero-drop claim.
 		const stats: StartupDropStats | undefined =
@@ -698,35 +744,48 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			settleCursor();
 			return "no new private messages.";
 		}
-		const notice = composeDirectStartNotice(directs, stats);
-		const ids = directs.map((m) => m.id);
+		if (actionable.length === 0) {
+			// Ack-only startup: nothing to decide, nothing to wake. The user-only entry is
+			// the whole record — the same silence the terminal protocol asks for, plus the
+			// swept-past counts when the store knows them (never a zero-drop claim).
+			const acks = `message-bus: ${directs.length} ack${directs.length === 1 ? "" : "s"} marked read (terminal, no action)`;
+			const text = stats && dropped > 0 ? `${acks} (${formatDropLine(stats)})` : acks;
+			try {
+				pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text, count: 0, ids: [], ...(stats ?? {}) });
+			} catch (error) {
+				console.error("ai-badger message-bus: startup summary append failed — fail-open", error);
+			}
+			settleCursor();
+			return text;
+		}
+		const notice = composeDirectStartNotice(actionable, stats);
+		const ids = actionable.map((m) => m.id);
 		try {
-			pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text: notice, count: directs.length, ids, ...(stats ?? {}) });
+			pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text: notice, count: actionable.length, ids, ...(stats ?? {}) });
 		} catch (error) {
 			console.error("ai-badger message-bus: startup summary append failed — fail-open", error);
 		}
-		const canAsk =
-			(ctx as { hasUI?: boolean }).hasUI !== false &&
-			typeof (ctx as unknown as { ui?: { confirm?: unknown } }).ui?.confirm === "function";
-		if (!canAsk) {
-			// No user to ask (print/json/rpc or headless ctx): surface to the agent
-			// so the mail is not silently consumed — same wire as the old start.
-			// A1: the cursor settles only after the card is accepted.
-			postStartupCard(directs, ids);
+		if (!canAsk(ctx)) {
+			// No dialog surface. Headless (print/json): surface to the agent so the mail is
+			// not silently consumed. A UI without one: queue it — a UI session never gets
+			// mail pushed into a turn. A1: the cursor settles after the card is accepted.
+			postStartupCard(actionable, ids, uiSession(ctx) ? "queue" : "act");
 			settleCursor();
 			return notice;
 		}
 		try {
-			const confirm = (ctx as unknown as { ui: { confirm: (title: string, message: string) => Promise<boolean> } }).ui.confirm;
-			const acted = await confirm("Private messages", buildDirectStartQuestion(directs.length));
-			if (acted) {
-				postStartupCard(directs, ids);
-			}
+			// The same three-way gate the adapter's tick offers (act / queue / discard).
+			// CONSUME FIRST: the adapter's timer may already be armed (handler order is not
+			// fixed) and would otherwise spawn, read these same rows (the peek above did not
+			// advance the cursor) and raise a second card for the same mail. One surface,
+			// one batch, one decision.
 			settleCursor();
+			const decision = await askDecision(ctx, "message-bus: private messages");
+			if (decision !== "discard") postStartupCard(actionable, ids, decision);
 			return notice;
 		} catch (error) {
-			console.error("ai-badger message-bus: startup confirm failed — surfacing to agent instead of losing mail", error);
-			postStartupCard(directs, ids);
+			console.error("ai-badger message-bus: startup gate failed — queueing instead of losing mail", error);
+			postStartupCard(actionable, ids, "queue");
 			settleCursor();
 			return notice;
 		}
@@ -772,10 +831,39 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		return undefined;
 	});
 
+	/**
+	 * UI sessions: mail is announced, never injected. The user-only entry names what is
+	 * waiting; delivery waits for the decision gate (ADR 2026-12-08). Deduplicated by the
+	 * highest pending id so a turn that changes nothing does not repeat the line.
+	 */
+	let announced: { sessionId: string; maxId: number } = { sessionId: "", maxId: 0 };
+	const announcePending = (ctx: ExtensionContext): void => {
+		const sessionId = resolveSid(ctx);
+		if (!sessionId) return;
+		const store = storeFor(ctx.cwd);
+		const peek = store.peekForSession;
+		if (!peek) return;
+		const pending = peek(sessionId, resolvePid(ctx)).messages.filter((m) => !isAck(m.content));
+		if (pending.length === 0) return;
+		const maxId = pending[pending.length - 1]!.id;
+		if (announced.sessionId === sessionId && announced.maxId >= maxId) return;
+		announced = { sessionId, maxId };
+		const text = `message-bus: ${pending.length} waiting — /messages to read`;
+		try {
+			pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text, count: pending.length, ids: pending.map((m) => m.id) });
+		} catch (error) {
+			console.error("ai-badger message-bus: pending reminder failed — fail-open", error);
+		}
+	};
+
 	pi.on("turn_start", (_event, ctx) => {
 		if (hooksDisabled()) return undefined;
 		try {
-			runHookCheck(ctx);
+			// A user session never has mail pushed into its turn: the adapter's decision
+			// gate owns delivery, and this hook only says what is waiting. Headless keeps
+			// the in-turn delivery — no user to ask, and losing the mail is worse.
+			if (uiSession(ctx)) announcePending(ctx);
+			else runHookCheck(ctx);
 		} catch (error) {
 			console.error("ai-badger message-bus: turn_start delivery failed — fail-open", error);
 		}
@@ -851,7 +939,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 				return textResult(`${formatIdentityHeader(sessionId, projectId)}\n${formatList(messages, cursor, depth)}`, { count: messages.length, cursor });
 			}
 			case "check": {
-				const { text, cursor } = runCheck(context, false);
+				const { text, cursor } = runCheck(context, "queue");
 				return textResult(text, { action: "check", cursor });
 			}
 			case "whoami": {
@@ -977,7 +1065,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 				return;
 			}
 			if (trimmed === "check") {
-				notify(runCheck(ctx, false).text, "info");
+				notify(runCheck(ctx, "queue").text, "info");
 				return;
 			}
 			const ackMatch = /^ack\s+(\d+)\s*$/.exec(trimmed);

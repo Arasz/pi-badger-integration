@@ -122,7 +122,7 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		const { pi, order, queued, flush } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		await fire(pi, "turn_start", {}, ctx());
+		await fire(pi, "turn_start", {}, ctx({ hasUI: false }));
 		// The hook resolved with the card accepted but NOT yet flushed — and
 		// the cursor must still have been behind it at accept time.
 		expect(queued.length).toBe(1);
@@ -138,7 +138,7 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		makeExtension(pi as never, { store, projectId: () => "p1" });
 		// No confirm surface (headless): mail must surface to the agent, card
 		// accepted before the cursor passes it.
-		await fire(pi, "session_start", {}, ctx());
+		await fire(pi, "session_start", {}, ctx({ hasUI: false }));
 		expect(queued.length).toBe(1);
 		expect(order).toEqual(["card-accepted", "cursor-write"]);
 		flush();
@@ -150,11 +150,11 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
 		setRejectCards(true);
-		await fire(pi, "turn_start", {}, ctx()); // fail-open: must not throw
+		await fire(pi, "turn_start", {}, ctx({ hasUI: false })); // fail-open: must not throw
 		expect(queued.length).toBe(0);
 		expect(order).toEqual([]); // cursor held — mail stays queued
 		setRejectCards(false);
-		await fire(pi, "turn_start", {}, ctx());
+		await fire(pi, "turn_start", {}, ctx({ hasUI: false }));
 		expect(queued.length).toBe(1);
 		expect(order).toEqual(["card-accepted", "cursor-write"]);
 	});
@@ -174,18 +174,23 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("startup reject holds the cursor so the next start redelivers", async () => {
+	test("startup rejects the turn-starting card but retries once without a turn", async () => {
 		const { pi, order, queued, setRejectCards } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
 		setRejectCards(true);
-		await fire(pi, "session_start", {}, ctx()); // headless ctx (no confirm surface); fail-open: must not throw
-		expect(queued.length).toBe(0);
-		expect(order).toEqual([]); // cursor held — mail stays queued
+		await fire(pi, "session_start", {}, ctx({ hasUI: false })); // headless ctx; fail-open: must not throw
+		expect(queued.length).toBe(0); // the followUp card was rejected
+		// ...and the batch is not lost: the retry rides the next prompt instead.
+		expect(pi.sent.length).toBe(1);
+		expect(pi.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+		expect(order).toContain("cursor-write"); // consumed once, delivered once
+		const delivered = pi.sent.length;
 		setRejectCards(false);
-		await fire(pi, "session_start", {}, ctx());
-		expect(queued.length).toBe(1);
-		expect(order).toEqual(["card-accepted", "cursor-write"]);
+		await fire(pi, "session_start", {}, ctx({ hasUI: false }));
+		expect(queued.length).toBe(0); // nothing left to redeliver
+		expect(pi.sent.length).toBe(delivered); // and no second card
+		expect(store.cursor).toBe(5);
 	});
 
 	test("old store without peek keeps deliver-then-post order", async () => {
@@ -205,19 +210,21 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 			},
 		};
 		makeExtension(pi as never, { store: oldStore as unknown as BusStore, projectId: () => "p1" });
-		await fire(pi, "turn_start", {}, ctx());
+		await fire(pi, "turn_start", {}, ctx({ hasUI: false }));
 		expect(queued.length).toBe(1);
 		expect(order).toEqual(["cursor-write", "card-accepted"]);
 	});
 
-	test("startup confirm-yes settles the cursor so the next start stays silent", async () => {
+	test("startup act settles the cursor so the next start stays silent", async () => {
 		const { pi, order, queued, flush } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		const confirmCtx = { ...ctx(), ui: { notify: () => {}, confirm: async () => true } };
+		const confirmCtx = { ...ctx(), ui: { notify: () => {}, select: async () => "act on it" } };
 		await fire(pi, "session_start", {}, confirmCtx);
 		expect(queued.length).toBe(1);
-		expect(order).toEqual(["card-accepted", "cursor-write"]);
+		// Consume-then-ask in the gate path: the cursor moves BEFORE the dialog, so the
+		// adapter's timer cannot gate the same rows a second time (S1).
+		expect(order).toEqual(["cursor-write", "card-accepted"]);
 		expect(store.cursor).toBe(5);
 		flush();
 		expect(pi.sent.length).toBe(1);
@@ -227,11 +234,11 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		expect(store.cursor).toBe(5);
 	});
 
-	test("startup confirm-no advances the cursor with no agent card", async () => {
+	test("startup discard advances the cursor with no agent card", async () => {
 		const { pi, order, queued } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		const confirmCtx = { ...ctx(), ui: { notify: () => {}, confirm: async () => false } };
+		const confirmCtx = { ...ctx(), ui: { notify: () => {}, select: async () => "discard it" } };
 		await fire(pi, "session_start", {}, confirmCtx);
 		expect(queued.length).toBe(0);
 		expect(pi.sent.length).toBe(0);
@@ -246,7 +253,7 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		const { pi, order, queued } = deferredPi();
 		const store = trackingStore(order, []);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		await fire(pi, "turn_start", {}, ctx());
+		await fire(pi, "turn_start", {}, ctx({ hasUI: false }));
 		expect(queued.length).toBe(0);
 		expect(pi.sent.length).toBe(0);
 		expect(order).not.toContain("card-accepted");
@@ -256,12 +263,12 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		const { pi, order, queued } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 6, targetSession: null, targetProject: null, content: "machine noise" })], { directs: 0, broadcasts: 1 });
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		await fire(pi, "session_start", {}, ctx());
+		await fire(pi, "session_start", {}, ctx({ hasUI: false }));
 		expect(queued.length).toBe(0); // user-only entry, never an agent card
 		expect(pi.sent.length).toBe(0);
 		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(1);
 		expect(store.cursor).toBe(6); // swept past — second start stays silent
-		await fire(pi, "session_start", {}, ctx());
+		await fire(pi, "session_start", {}, ctx({ hasUI: false }));
 		expect(queued.length).toBe(0);
 		expect(pi.sent.length).toBe(0);
 		expect(store.cursor).toBe(6);
@@ -273,13 +280,96 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		// peek is empty for us while MAX(id) still advances past it.
 		const store = trackingStore(order, [msg({ id: 9, targetSession: null, targetProject: "p-other" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		await fire(pi, "session_start", {}, ctx());
+		await fire(pi, "session_start", {}, ctx({ hasUI: false }));
 		expect(queued.length).toBe(0);
 		expect(pi.sent.length).toBe(0);
 		expect(store.cursor).toBe(9);
-		await fire(pi, "session_start", {}, ctx());
+		await fire(pi, "session_start", {}, ctx({ hasUI: false }));
 		expect(queued.length).toBe(0);
 		expect(pi.sent.length).toBe(0);
 		expect(store.cursor).toBe(9);
+	});
+});
+
+// T14 — a UI session is told what waits; it is never handed the mail (ADR 2026-12-08).
+describe("T14 turn_start in a user session announces, never injects", () => {
+	const gateCtx = () => ({ ...ctx(), ui: { notify: () => {}, select: async () => "queue it" } });
+
+	test("pending mail appends one user-only entry and leaves the cursor alone", async () => {
+		const { pi, order, queued } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, gateCtx());
+
+		const entries = pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE);
+		expect(entries.length).toBe(1);
+		expect(String((entries[0]!.data as { text: string }).text)).toContain("1 waiting");
+		expect(queued.length).toBe(0); // nothing entered the agent's context
+		expect(pi.sent.length).toBe(0);
+		expect(order).not.toContain("cursor-write"); // delivery stays with the gate
+		expect(store.cursor).toBe(0);
+	});
+
+	test("the same pending mail is announced once, not once per turn", async () => {
+		const { pi, order } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, gateCtx());
+		await fire(pi, "turn_start", {}, gateCtx());
+		await fire(pi, "turn_start", {}, gateCtx());
+		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(1);
+	});
+
+	test("a newer message is announced again", async () => {
+		const order: string[] = [];
+		const { pi } = deferredPi();
+		const inbox = [msg({ id: 5, content: "private one" })];
+		const store = trackingStore(order, inbox);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, gateCtx());
+		inbox.push(msg({ id: 6, content: "private two" }));
+		await fire(pi, "turn_start", {}, gateCtx());
+		const entries = pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE);
+		expect(entries.length).toBe(2);
+		expect(String((entries[1]!.data as { text: string }).text)).toContain("2 waiting");
+	});
+
+	test("a UI session without a select sink announces, never injects (S2)", async () => {
+		const { pi, order, queued } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, ctx()); // hasUI: true, ui.notify only — no select
+		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(1);
+		expect(queued.length).toBe(0);
+		expect(order).not.toContain("cursor-write");
+	});
+
+	test("acks are not counted as waiting", async () => {
+		const { pi, order } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "ack: #4 — terminal, no reply expected" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, gateCtx());
+		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(0);
+	});
+});
+
+// The label list is mirrored across two packages (each extension installs its own), so a
+// test — not a comment — is what keeps the two copies equal.
+describe("gate labels stay one vocabulary", () => {
+	test("the extension's labels and the adapter's are the same three, in order", async () => {
+		const extension = await import("../../extensions/message-bus/message-bus-core.ts");
+		const adapter = await import("../../features/pi/adjustments/adapter/bus-prefilter.ts");
+		expect(extension.GATE_LABELS).toEqual(adapter.GATE_LABELS);
+		expect(extension.gateChoices()).toEqual(adapter.gateChoices());
+		expect(extension.MAIL_GATE_TIMEOUT_MS).toBe(adapter.MAIL_GATE_TIMEOUT_MS);
+	});
+
+	test("the ack marker is a third copy — the same prefix and the same verdict", async () => {
+		const extension = await import("../../extensions/message-bus/message-bus-core.ts");
+		const adapter = await import("../../features/pi/adjustments/adapter/bus-prefilter.ts");
+		expect(extension.ACK_PREFIX).toBe(adapter.ACK_PREFIX);
+		for (const body of ["ack: #1 — terminal", "  ACK: #2 — done", "ack #3", "a body that says ack: later", ""]) {
+			expect(extension.isAck(body)).toBe(adapter.isAckContent(body));
+		}
 	});
 });

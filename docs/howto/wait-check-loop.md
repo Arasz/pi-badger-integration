@@ -59,13 +59,21 @@ process has already been reaped. See the
   probe error reads as "no mail" — the wait keeps waiting for its other
   sources and still ends on timeout. Bus trouble never breaks or hangs a wait.
 - **Read-only.** The tick peeks (never advances the cursor), so delivery stays
-  exactly-once through the normal hook path.
+  exactly-once through the normal hook path. The delivery script consumes the
+  batch inside its transaction **before** the gate asks; the gate decides the
+  fate of already-consumed mail (deliver, queue, or drop).
 - **Race-free vs the adapter.** The tick tracks a private high-water mark per wait
   (max addressed id at wait start) instead of the shared delivery cursor: when the
   adapter's poll consumes mail out-of-band mid-wait, the tick still sees the new id
   and wakes. Only mail arriving *after* the wait starts can wake it.
 - **Kill switch.** `PI_BADGER_MESSAGE_BUS=0` disables the tick along with the
   delivery hooks; the `check` tool stays.
+- **Delivery is gated.** Mail does not enter a session by itself: the adapter's
+  tick and the extension's startup hook offer act / queue / discard (see
+  [the ADR](../work/2026-12-08-bus-mail-decision-gate-adr.md)). The `wait` tick
+  still wakes a waiting turn, and the mail then follows the same gate; with
+  `AI_BADGER_PI_BUS_WAKE=off` nothing wakes on its own, so use `check`,
+  `/messages`, or the reminder the `turn_start` hook appends.
 - **No polling-guard cost.** The internal tick is not a `delegate list`
   call — manual `delegate list`/`log`/`results` polling is still blocked
   (4th call in 120 s), and a shell `sleep` loop is still redirected to `wait`.

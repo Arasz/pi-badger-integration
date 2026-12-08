@@ -2,11 +2,13 @@ import { describe, expect, test } from "bun:test";
 import {
 	ACK_PREFIX,
 	buildAckContent,
-	buildDirectStartQuestion,
 	composeDeliveryNotice,
 	composeDirectStartNotice,
 	filterDirect,
 	formatList,
+	gateChoices,
+	decisionFromChoice,
+	routeDecision,
 	groupLastPerScope,
 	isAck,
 	normalizeSendTargets,
@@ -169,9 +171,15 @@ describe("startup direct gate", () => {
 		expect(composeDirectStartNotice([])).toBe("");
 		expect(composeDirectStartNotice([msg({ id: 2, targetSession: null, targetProject: "p1" })])).toBe("");
 	});
-	test("buildDirectStartQuestion matches the user-decision wording", () => {
-		expect(buildDirectStartQuestion(1)).toBe("agent got 1 private message, do you want to act on them?");
-		expect(buildDirectStartQuestion(3)).toBe("agent got 3 private messages, do you want to act on them?");
+	test("the gate offers the three decisions in the order the dialog shows them", () => {
+		expect(gateChoices()).toEqual(["act on it", "queue it", "discard it"]);
+		expect(decisionFromChoice("act on it")).toBe("act");
+		expect(decisionFromChoice("queue it")).toBe("queue");
+		expect(decisionFromChoice("discard it")).toBe("discard");
+		expect(decisionFromChoice(undefined)).toBe("queue"); // unanswered = queue
+		expect(routeDecision("act")).toEqual({ deliverAs: "followUp", triggerTurn: true });
+		expect(routeDecision("queue")).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+		expect(routeDecision("discard")).toBeNull();
 	});
 });
 

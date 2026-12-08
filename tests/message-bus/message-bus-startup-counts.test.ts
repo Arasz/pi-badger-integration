@@ -148,7 +148,7 @@ describe("E-P4 wiring startup counts (clock-controlled sqlite backend)", () => {
 		expect(entries.length).toBe(1);
 		expect((entries[0]!.data as MessageBusStartCardData).text).not.toContain("were marked read");
 	});
-	test("confirm-no with counts: user summary only, pi.sent empty", async () => {
+	test("discard with counts: user summary only, pi.sent empty", async () => {
 		const path = tempDb();
 		seed(path, [
 			{ at: T0 - 60 * MIN, to: "s-me", body: "old-1" },
@@ -156,10 +156,29 @@ describe("E-P4 wiring startup counts (clock-controlled sqlite backend)", () => {
 		]);
 		const pi = createFakePi();
 		makeExtension(pi as never, { dbPath: path, now: () => T0, projectId: () => "p1" });
-		await fire(pi, "session_start", {}, startCtx({ hasUI: true, ui: { notify: () => {}, confirm: async () => false } }));
+		await fire(pi, "session_start", {}, startCtx({ hasUI: true, ui: { notify: () => {}, select: async () => "discard it" } }));
 		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(1);
 		expect(pi.sent.length).toBe(0);
 	});
+	test("ack-only startup keeps the swept-past counts in its user-only line (NIT-1)", async () => {
+		const path = tempDb();
+		seed(path, [
+			{ at: T0 - 60 * MIN, to: "s-me", body: "old-1" }, // outside the 30-min window: dropped
+			{ at: T0 - MIN, to: "s-me", body: "ack: #4 — terminal, no reply expected" },
+		]);
+		const pi = createFakePi();
+		makeExtension(pi as never, { dbPath: path, now: () => T0, projectId: () => "p1" });
+		let asked = 0;
+		await fire(pi, "session_start", {}, startCtx({ hasUI: true, ui: { notify: () => {}, select: async () => { asked += 1; return "act on it"; } } }));
+		expect(asked).toBe(0); // acks never raise a dialog
+		expect(pi.sent.filter((s) => s.message.customType === MESSAGE_BUS_CUSTOM_TYPE).length).toBe(0);
+		const entries = pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE);
+		expect(entries.length).toBe(1);
+		const text = String((entries[0]!.data as MessageBusStartCardData).text);
+		expect(text).toContain("ack");
+		expect(text).toContain("older directs"); // the honest count is not lost with the card
+	});
+
 	test("broadcasts-only startup appends a user-only entry (no agent card)", async () => {
 		const path = tempDb();
 		seed(path, [
@@ -168,7 +187,7 @@ describe("E-P4 wiring startup counts (clock-controlled sqlite backend)", () => {
 		]);
 		const pi = createFakePi();
 		makeExtension(pi as never, { dbPath: path, now: () => T0, projectId: () => "p1" });
-		await fire(pi, "session_start", {}, startCtx({ hasUI: true, ui: { notify: () => {}, confirm: async () => true } }));
+		await fire(pi, "session_start", {}, startCtx({ hasUI: true, ui: { notify: () => {}, select: async () => "act on it" } }));
 		const entries = pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE);
 		expect(entries.length).toBe(1);
 		expect((entries[0]!.data as MessageBusStartCardData).text).toContain("0 older directs and 2 broadcasts");

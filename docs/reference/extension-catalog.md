@@ -284,7 +284,8 @@ as a project broadcast, never reply to an ack, only ack what is in your inbox).
   truth. Never raw JSON; the same text backs the delivery card
   (`message-bus-event` via `registerMessageRenderer`).
 - `check` delivers new mail now (cursor advances exactly-once; first read has
-  the 30-minute gate + 16-cap and lands past `MAX(id)`).
+  the 30-minute gate + 16-cap and lands past `MAX(id)`). The card is queued
+  (`nextTurn`, no `triggerTurn`): an explicit check never starts a turn.
 - `reply id content` answers the original's sender as a direct message — never
   copy a session id from message content. Refuses the session's own sends,
   acks, and unknown ids.
@@ -292,10 +293,13 @@ as a project broadcast, never reply to an ack, only ack what is in your inbox).
   the same seams; fail-open to identity-without-cursor on a broken backend.
 - `ack id` sends a stub (`ack: #<id> — terminal, no reply expected`) once as a
   project broadcast — never the original body (F7: echoed bodies read as live
-  requests). Acking an ack or a message outside your inbox refuses.
-- Hooks on `session_start` (directs only behind a user confirm gate; the summary
-  is user-only via `appendEntry`, never LLM context) and
-  `turn_start` (quiet context for the starting turn). The startup summary states
+  requests). Acking an ack or a message outside your inbox refuses. On the
+  receiving side the gate drops an ack-only batch before it can raise a card or
+  wake anyone; an explicit `check` still shows what it delivers, acks included.
+- Hooks on `session_start` (directs only, behind the same act / queue / discard
+  gate the adapter offers; the summary is user-only via `appendEntry`, never LLM
+  context) and `turn_start` (a user-only reminder of what is waiting — the hook
+  consumes nothing, so delivery stays with the gate). The startup summary states
   what was silently consumed (`n older directs and m broadcasts`, window/cap causes);
   broadcasts-only startups append the user-only entry with no agent card. `session_start`
   also upserts the session into `bus_identities` (fail-open, never creates a missing DB).
@@ -307,6 +311,26 @@ as a project broadcast, never reply to an ack, only ack what is in your inbox).
   failure is fail-open: an error result, a command notify, or a silent hook
   skip — a broken bus never breaks a session, and a missing DB file is never
   created as a side effect.
+
+### The decision gate: act / queue / discard
+
+Mail does not enter a session by itself. Both the adapter's idle tick and this
+extension's startup hook ask first, through `ctx.ui.select` (the one pi
+component that works in both the TUI and RPC):
+
+| choice | effect |
+|---|---|
+| `act on it` | `followUp` + `triggerTurn`: the agent works now |
+| `queue it` | `nextTurn`: waits for the next prompt, starts nothing |
+| `discard it` | nothing is sent; the cursor already moved (delivery consumed it) |
+
+An unanswered dialog (120 s) queues. Headless sessions (`ctx.hasUI === false`)
+keep the old in-turn delivery: there is no user to ask, and losing the mail is
+worse than a turn. A UI session without a `select` sink queues instead (it is
+still a user session — it never gets mail pushed into a turn). Ack-only batches
+are dropped on both gate paths — the adapter's idle tick and the startup gate
+(one user-only line, no dialog); the explicit `check` and the headless seams do
+not filter acks.
 
 
 ## The pi-mcp-tools extension: retired in favour of built-in MCP
@@ -539,6 +563,27 @@ every `PostToolUse` entry runs after the result and may add context to it. pi's
 tool names are translated to Claude's (`bash` → `Bash`, `read` → `Read`,
 `grep` → `Grep`, `find` → `Glob`), and the decision comes back as pi's
 `{ block, reason }`.
+
+### Message-bus wakes: the decision gate
+
+A 2 s per-session timer probes the bus fingerprint and spawns the project's
+delivery script only when something changed. What comes back goes through the
+gate, never straight into the agent (ADR [2026-12-08](../work/2026-12-08-bus-mail-decision-gate-adr.md)):
+
+- an **ack-only** batch is dropped on both gate paths — the idle tick and the
+  extension's startup gate: `ack:` is terminal by protocol. The explicit `check`
+  and the headless seams do not filter acks: they are requested, or have no user
+  to ask;
+- an **idle** session is asked with `ctx.ui.select` (act / queue / discard,
+  120 s, unanswered ⇒ queue);
+- a **busy** session queues (`nextTurn`): mail never steers into a running
+  turn.
+
+The seams (`before_agent_start`, `turn_end`) inject nothing in a UI session — a
+user prompt is not mail's transport. Headless runs (`-p`, `--mode json`) keep
+their injection, because there is no user to ask. `AI_BADGER_PI_BUS_WAKE`
+(`off` | `addressed` | `all`) still decides whether broadcast-only mail is
+eligible; `AI_BADGER_PI_BUS_POLL_SECS` sets the interval.
 
 ### Memory first: text search
 

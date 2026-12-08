@@ -231,11 +231,35 @@ export function composeDirectStartNotice(messages: BusMessage[], stats?: Startup
 	return [head, ...rows, ...dropped, tail].join("\n");
 }
 
-/**
- * The startup user-decision question. Asked via ctx.ui.confirm before any
- * direct mail enters LLM context — a "no" leaves the cursor advanced
- * (mail marked read, nothing further sent).
- */
-export function buildDirectStartQuestion(count: number): string {
-	return `agent got ${count} private message${count === 1 ? "" : "s"}, do you want to act on them?`;
+// ---------------------------------------------------------------------------
+// the mail decision gate (ADR 2026-12-08): act / queue / discard
+// ---------------------------------------------------------------------------
+
+/** The dialog's three labels, in the order the user sees them. Mirrored from the
+ * adapter's bus-prefilter (each extension installs its own package, so neither can
+ * import the other); the extension test asserts the two copies are equal. */
+export const GATE_LABELS = ["act on it", "queue it", "discard it"] as const;
+
+/** What the user chose for one delivered batch. */
+export type MailDecision = "act" | "queue" | "discard";
+
+/** How long an unanswered card waits before it queues itself. */
+export const MAIL_GATE_TIMEOUT_MS = 120_000;
+
+/** The labels the dialog offers, in order. */
+export function gateChoices(): string[] {
+	return [...GATE_LABELS];
+}
+
+/** The decision behind a dialog answer; an unanswered or unknown answer queues. */
+export function decisionFromChoice(choice: string | undefined | null): MailDecision {
+	const index = choice === undefined || choice === null ? -1 : GATE_LABELS.indexOf(choice as (typeof GATE_LABELS)[number]);
+	return index >= 0 ? (["act", "queue", "discard"] as const)[index]! : "queue";
+}
+
+/** The pi send options for one decision; `discard` sends nothing at all. */
+export function routeDecision(decision: MailDecision): { deliverAs: "followUp" | "nextTurn"; triggerTurn: boolean } | null {
+	if (decision === "act") return { deliverAs: "followUp", triggerTurn: true };
+	if (decision === "queue") return { deliverAs: "nextTurn", triggerTurn: false };
+	return null;
 }
