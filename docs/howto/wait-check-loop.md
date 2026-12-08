@@ -59,8 +59,9 @@ process has already been reaped. See the
   probe error reads as "no mail" — the wait keeps waiting for its other
   sources and still ends on timeout. Bus trouble never breaks or hangs a wait.
 - **Read-only.** The tick peeks (never advances the cursor), so delivery stays
-  exactly-once through the normal hook path — and a gated batch is consumed by
-  the delivery script only when the gate decides.
+  exactly-once through the normal hook path. The delivery script consumes the
+  batch inside its transaction **before** the gate asks; the gate decides the
+  fate of already-consumed mail (deliver, queue, or drop).
 - **Race-free vs the adapter.** The tick tracks a private high-water mark per wait
   (max addressed id at wait start) instead of the shared delivery cursor: when the
   adapter's poll consumes mail out-of-band mid-wait, the tick still sees the new id

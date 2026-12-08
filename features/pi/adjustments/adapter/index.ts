@@ -565,6 +565,23 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
     return spawnAndSettle(payload, timeoutMs, state, decision.tickFingerprint);
   }
 
+  /** Re-queue a batch the store already consumed when the session moved under the open
+   * card (a `/reload` keeps the session id, so nothing re-reads those rows). Best effort:
+   * a dead runtime still leaves the rows in the user DB, and the log names the failure. */
+  async function requeueConsumed(content: string): Promise<void> {
+    try {
+      await pi.sendMessage(
+        { customType: AI_BADGER_CUSTOM_TYPE, content, display: true },
+        { deliverAs: "nextTurn", triggerTurn: false },
+      );
+    } catch (error) {
+      console.error(
+        "ai-badger: mail consumed while the decision card was open could not be re-queued — read it from the user DB",
+        error,
+      );
+    }
+  }
+
   /** One timer tick (C1 as amended). Full try/catch and a generation re-check after every
    * await: a stale callback must never throw out of the interval (F7) and never touch a
    * dead session. */
@@ -623,8 +640,12 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
           } finally {
             state.inFlight = false;
           }
-          // A session replacement during the dialog leaves nothing to deliver to.
-          if (busSession !== session || busGeneration !== session.gen) return;
+          // A session replacement during the dialog leaves nothing to deliver to — but the
+          // store txn already consumed the batch, so drop it only after a re-queue attempt.
+          if (busSession !== session || busGeneration !== session.gen) {
+            await requeueConsumed(outcome.content);
+            return;
+          }
         }
         const routing = routeDecision(decision);
         if (routing === null) return;

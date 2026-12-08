@@ -294,8 +294,8 @@ as a project broadcast, never reply to an ack, only ack what is in your inbox).
 - `ack id` sends a stub (`ack: #<id> — terminal, no reply expected`) once as a
   project broadcast — never the original body (F7: echoed bodies read as live
   requests). Acking an ack or a message outside your inbox refuses. On the
-  receiving side an ack is terminal too: it never raises a card and never wakes
-  anyone (ADR [2026-12-08](../work/2026-12-08-bus-mail-decision-gate-adr.md)).
+  receiving side the gate drops an ack-only batch before it can raise a card or
+  wake anyone; an explicit `check` still shows what it delivers, acks included.
 - Hooks on `session_start` (directs only, behind the same act / queue / discard
   gate the adapter offers; the summary is user-only via `appendEntry`, never LLM
   context) and `turn_start` (a user-only reminder of what is waiting — the hook
@@ -326,7 +326,10 @@ component that works in both the TUI and RPC):
 
 An unanswered dialog (120 s) queues. Headless sessions (`ctx.hasUI === false`)
 keep the old in-turn delivery: there is no user to ask, and losing the mail is
-worse than a turn. Ack-only batches are discarded silently in every mode.
+worse than a turn. A UI session without a `select` sink queues instead (it is
+still a user session — it never gets mail pushed into a turn). Ack-only batches
+are dropped on the **gate path** (the idle tick and the startup gate); the
+explicit `check` and the headless seams do not filter acks.
 
 
 ## The pi-mcp-tools extension: retired in favour of built-in MCP
@@ -566,7 +569,9 @@ A 2 s per-session timer probes the bus fingerprint and spawns the project's
 delivery script only when something changed. What comes back goes through the
 gate, never straight into the agent (ADR [2026-12-08](../work/2026-12-08-bus-mail-decision-gate-adr.md)):
 
-- an **ack-only** batch is dropped — `ack:` is terminal by protocol;
+- an **ack-only** batch is dropped on the gate path — `ack:` is terminal by
+  protocol. The explicit `check` and the headless seams do not filter acks: they
+  are requested or have no user to ask;
 - an **idle** session is asked with `ctx.ui.select` (act / queue / discard,
   120 s, unanswered ⇒ queue);
 - a **busy** session queues (`nextTurn`): mail never steers into a running

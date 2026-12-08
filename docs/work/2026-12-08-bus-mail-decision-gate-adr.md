@@ -55,8 +55,21 @@ Three supporting rules follow from the same principle:
    id) and consumes nothing, so mail stays queued until the gate or an explicit
    `check`/`/messages`.
 
+The startup gate consumes before it asks: the adapter's timer is armed by its own
+`session_start` handler (load order between the two extensions is not fixed), and
+a peek-then-ask would let it read the same rows and raise a second card. One
+batch, one card, one decision — at the cost of the consume window named under
+Consequences.
+
 Headless sessions (`ctx.hasUI === false`: `-p`, `--mode json`) keep today's
-delivery. There is no user to ask, and silently consuming the mail would lose it.
+delivery **at the seams** — there is no user to ask, and silently consuming the
+mail would lose it. The tick never reaches that case in practice: it is armed
+only for `tui`/`rpc`, so a headless run delivers through `before_agent_start` /
+`turn_end` and the tick would queue if it ever ran.
+
+A UI session without a `select` sink (an older client) queues rather than
+injecting: `hasUI === false` is the only headless predicate, and both packages
+use it.
 
 The startup gate in the `message-bus` extension uses the same three choices
 instead of the old yes/no confirm.
@@ -67,6 +80,12 @@ instead of the old yes/no confirm.
   now means "no mail enters by itself": `check`, `/messages`, the `wait` tick and
   the `turn_start` reminder still surface it. Previously the seams injected on
   every prompt.
+- **The consume window is the dialog's lifetime.** The delivery script consumes
+  the batch inside its transaction, before the card is shown, so a `/reload`
+  during an open card (same session id) has nothing left to re-read. The tick
+  re-queues the batch with `nextTurn` when the generation changed under the
+  dialog, and logs when even that fails; `/new`, `/fork` and `/clone` get a new
+  session id whose first read re-delivers the mail.
 - **A dialog can appear at any time in an idle session.** It is a `select`, so
   it takes the editor until answered or timed out. A session left idle with mail
   waiting will show it once per delivered batch.

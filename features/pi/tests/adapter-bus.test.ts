@@ -452,6 +452,24 @@ describe("push-delivery wiring", () => {
     expect(ctx.notices).toHaveLength(0);
   });
 
+  test("T9b: the production wire shape (one document per line) is ack-only too", async () => {
+    deliverResult = {
+      kind: "context",
+      content: [
+        JSON.stringify({ sender: { sessionId: "s" }, content: "ack: #1 — terminal" }),
+        JSON.stringify({ sender: { sessionId: "t" }, content: "ack: #2 — terminal" }),
+      ].join("\n"),
+      bus: { addressed: 2, broadcast: 0 },
+    };
+    const h = await loadBusAdapter({ probe, deliver });
+    const ctx = busCtx(dir, { idle: true, choice: "act on it" });
+    await h.start(ctx);
+
+    await h.fireTick();
+    expect(ctx.gates).toHaveLength(0);
+    expect(h.sent).toHaveLength(0);
+  });
+
   test("T10: a busy session queues without a dialog — mail never steers", async () => {
     deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
     const h = await loadBusAdapter({ probe, deliver });
@@ -463,15 +481,95 @@ describe("push-delivery wiring", () => {
     expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
   });
 
-  test("T11: without a UI (headless ctx) nothing asks — mail queues", async () => {
+  test("T11: a ctx without a UI never asks — the tick queues (rpc can answer hasUI false)", async () => {
     deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
     const h = await loadBusAdapter({ probe, deliver });
-    const ctx = busCtx(dir, { idle: true, hasUI: false, mode: "tui" });
+    const ctx = busCtx(dir, { idle: true, hasUI: false, mode: "rpc" });
     await h.start(ctx);
 
     await h.fireTick();
     expect(ctx.gates).toHaveLength(0);
     expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+  });
+
+  const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 0));
+
+  test("T15: an open card blocks a second card — a later tick must not stack one behind it", async () => {
+    deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
+    const h = await loadBusAdapter({ probe, deliver });
+    let answer!: (choice: string) => void;
+    const ctx = busCtx(dir, { idle: true });
+    // Replace the select sink with one the test resolves by hand.
+    (ctx.ui as { select: unknown }).select = (title: string, options: string[], optionsArg?: unknown) => {
+      ctx.gates.push({ title, options, optionsArg });
+      return new Promise<string | undefined>((resolve) => {
+        answer = (choice) => resolve(choice);
+      });
+    };
+    await h.start(ctx);
+
+    const first = h.fireTick(); // opens the card and waits
+    await settle(); // let the spawn + probe settles run
+    probeResult = ok(fp(8, 8, 1, 2)); // new mail lands while the card is open
+    await h.fireTick(); // must be a no-op: the tick is held
+    expect(ctx.gates).toHaveLength(1);
+
+    answer("queue it");
+    await first;
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+  });
+
+  test("T16: the card carries the 120 s timeout, so an unanswered one cannot hold the tick forever", async () => {
+    deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
+    const h = await loadBusAdapter({ probe, deliver });
+    const ctx = busCtx(dir, { idle: true, choice: "act on it" });
+    await h.start(ctx);
+
+    await h.fireTick();
+    expect(ctx.gates[0]!.optionsArg).toEqual({ timeout: 120_000 });
+  });
+
+  test("T17: a card answered after a rebind re-queues the consumed batch instead of dropping it", async () => {
+    deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
+    const h = await loadBusAdapter({ probe, deliver });
+    let answer!: (choice: string) => void;
+    const ctx = busCtx(dir, { idle: true });
+    (ctx.ui as { select: unknown }).select = (title: string, options: string[], optionsArg?: unknown) => {
+      ctx.gates.push({ title, options, optionsArg });
+      return new Promise<string | undefined>((resolve) => {
+        answer = (choice) => resolve(choice);
+      });
+    };
+    await h.start(ctx);
+
+    const pending = h.fireTick();
+    await settle();
+    await h.start(busCtx(dir, { idle: true })); // /reload: same session id, generation bumped
+    answer("act on it");
+    await pending;
+
+    // The store txn already consumed it; the next prompt must still see it.
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+  });
+
+  test("T18: a throwing or unanswered dialog queues and never throws out of the tick", async () => {
+    deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
+    const throwing = await loadBusAdapter({ probe, deliver });
+    const ctxA = busCtx(dir, { idle: true });
+    (ctxA.ui as { select: unknown }).select = async () => {
+      throw new Error("ui torn down");
+    };
+    await throwing.start(ctxA);
+    await throwing.fireTick();
+    expect(throwing.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+
+    const unanswered = await loadBusAdapter({ probe, deliver });
+    const ctxB = busCtx(dir, { idle: true, choice: undefined }); // timeout: select resolves undefined
+    await unanswered.start(ctxB);
+    await unanswered.fireTick();
+    expect(unanswered.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
   });
 
   test("T12: in a UI session the seams inject nothing; a headless session keeps them", async () => {

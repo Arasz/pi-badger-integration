@@ -526,6 +526,11 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		(ctx as { hasUI?: boolean }).hasUI !== false &&
 		typeof (ctx as unknown as { ui?: { select?: unknown } }).ui?.select === "function";
 
+	/** The one UI predicate, shared in shape with the adapter: `hasUI === false` is headless.
+	 * A UI session without a `select` sink is still a UI session — it queues, it never
+	 * injects mail into a turn. */
+	const uiSession = (ctx: ExtensionContext): boolean => (ctx as { hasUI?: boolean }).hasUI !== false;
+
 	const askDecision = async (ctx: ExtensionContext, title: string): Promise<MailDecision> => {
 		try {
 			const select = (ctx as unknown as { ui: { select: (title: string, choices: string[], opts?: { timeout?: number }) => Promise<string | undefined> } }).ui.select;
@@ -735,23 +740,25 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			console.error("ai-badger message-bus: startup summary append failed — fail-open", error);
 		}
 		if (!canAsk(ctx)) {
-			// No user to ask (print/json/headless ctx): surface to the agent so the
-			// mail is not silently consumed. A1: the cursor settles only after the
-			// card is accepted.
-			postStartupCard(directs, ids, "act");
+			// No dialog surface. Headless (print/json): surface to the agent so the mail is
+			// not silently consumed. A UI without one: queue it — a UI session never gets
+			// mail pushed into a turn. A1: the cursor settles after the card is accepted.
+			postStartupCard(directs, ids, uiSession(ctx) ? "queue" : "act");
 			settleCursor();
 			return notice;
 		}
 		try {
 			// The same three-way gate the adapter's tick offers (act / queue / discard).
-			// An unanswered or failed dialog queues: it never starts a turn by itself.
+			// CONSUME FIRST: the adapter's timer is already armed and would otherwise spawn,
+			// read these same rows (the peek above did not advance the cursor) and raise a
+			// second card for the same mail. One surface, one batch, one decision.
+			settleCursor();
 			const decision = await askDecision(ctx, "message-bus: private messages");
 			if (decision !== "discard") postStartupCard(directs, ids, decision);
-			settleCursor();
 			return notice;
 		} catch (error) {
-			console.error("ai-badger message-bus: startup gate failed — surfacing to agent instead of losing mail", error);
-			postStartupCard(directs, ids, "act");
+			console.error("ai-badger message-bus: startup gate failed — queueing instead of losing mail", error);
+			postStartupCard(directs, ids, "queue");
 			settleCursor();
 			return notice;
 		}
@@ -814,7 +821,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		const maxId = pending[pending.length - 1]!.id;
 		if (announced.sessionId === sessionId && announced.maxId >= maxId) return;
 		announced = { sessionId, maxId };
-		const text = `message-bus: ${pending.length} waiting — answer the mail card, or /messages for the list`;
+		const text = `message-bus: ${pending.length} waiting — /messages to read`;
 		try {
 			pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text, count: pending.length, ids: pending.map((m) => m.id) });
 		} catch (error) {
@@ -828,7 +835,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			// A user session never has mail pushed into its turn: the adapter's decision
 			// gate owns delivery, and this hook only says what is waiting. Headless keeps
 			// the in-turn delivery — no user to ask, and losing the mail is worse.
-			if (canAsk(ctx)) announcePending(ctx);
+			if (uiSession(ctx)) announcePending(ctx);
 			else runHookCheck(ctx);
 		} catch (error) {
 			console.error("ai-badger message-bus: turn_start delivery failed — fail-open", error);
