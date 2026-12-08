@@ -231,15 +231,6 @@ export function composeDirectStartNotice(messages: BusMessage[], stats?: Startup
 	return [head, ...rows, ...dropped, tail].join("\n");
 }
 
-/**
- * The startup user-decision question. Asked via ctx.ui.confirm before any
- * direct mail enters LLM context — a "no" leaves the cursor advanced
- * (mail marked read, nothing further sent).
- */
-export function buildDirectStartQuestion(count: number): string {
-	return `agent got ${count} private message${count === 1 ? "" : "s"}, do you want to act on them?`;
-}
-
 // ---------------------------------------------------------------------------
 // the mail decision gate (ADR 2026-12-08): act / queue / discard
 // ---------------------------------------------------------------------------

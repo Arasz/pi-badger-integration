@@ -613,7 +613,19 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
           wakeEligible: wakeEligibleMail(mailSummary(outcome.bus), session.policy),
         });
         if (route === "discard") return;
-        const decision: MailDecision = route === "gate" ? await askMailDecision(session) : "queue";
+        let decision: MailDecision = "queue";
+        if (route === "gate") {
+          // Hold the tick while the dialog is open: a later tick must not stack a second
+          // card behind this one (the seam decorator reads the same flag).
+          state.inFlight = true;
+          try {
+            decision = await askMailDecision(session);
+          } finally {
+            state.inFlight = false;
+          }
+          // A session replacement during the dialog leaves nothing to deliver to.
+          if (busSession !== session || busGeneration !== session.gen) return;
+        }
         const routing = routeDecision(decision);
         if (routing === null) return;
         try {
