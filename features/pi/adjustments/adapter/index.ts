@@ -55,17 +55,24 @@ import {
   searchedPatterns,
 } from "./mem-status.ts";
 import {
+  MAIL_GATE_TIMEOUT_MS,
   advanceAllowed,
   compactingActive,
+  decideMail,
   decideTick,
+  decisionFromChoice,
+  gateChoices,
+  isAckBatch,
   mailSummary,
   managerSessionId,
   pollSecsFromEnv,
+  routeDecision,
+  wakeEligibleMail,
   wakePolicyFromEnv,
-  wakeRoute,
   type BusFingerprint,
   type BusProbe,
   type BusTickState,
+  type MailDecision,
   type WakePolicy,
 } from "./bus-prefilter.ts";
 import { probeUserDb } from "./bus-store.ts";
@@ -501,6 +508,23 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
     }
   }
 
+  /** The decision gate: ask the user what to do with one delivered batch. No UI, a throw,
+   * or an unanswered dialog all mean queue — an unanswered card never starts a turn. */
+  async function askMailDecision(session: BusSession): Promise<MailDecision> {
+    const ctx = session.ctx as ExtensionContext & { hasUI?: boolean };
+    const select = (ctx.ui as unknown as { select?: unknown } | undefined)?.select;
+    if (ctx.hasUI === false || typeof select !== "function") return "queue";
+    try {
+      const choice = await (
+        select as (title: string, choices: string[], opts?: { timeout?: number }) => Promise<string | undefined>
+      ).call(ctx.ui, "ai-badger: new message", gateChoices(), { timeout: MAIL_GATE_TIMEOUT_MS });
+      return decisionFromChoice(choice);
+    } catch {
+      // a torn-down UI or a stale ctx: the mail stays queued, never lost, never a turn
+      return "queue";
+    }
+  }
+
   /** The shared spawn tail: run the delivery, then — and only then — advance the watermark
    * to the TICK-TIME fingerprint captured before the spawn (CR-M3, never a post-spawn
    * re-read) on a parseable outcome without the failure marker (CR-M1). A failure-marked,
@@ -580,7 +604,18 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
         return;
       }
       if (outcome.kind === "context") {
-        const routing = wakeRoute(mailSummary(outcome.bus), { idle: sessionIdle(session) }, session.policy);
+        // The decision gate (ADR 2026-12-08): acks are terminal and dropped; an idle,
+        // eligible batch is offered to the user; everything else queues for the next
+        // prompt. A busy session is never steered — mail does not pre-empt running work.
+        const route = decideMail({
+          ackOnly: isAckBatch(outcome.content),
+          idle: sessionIdle(session),
+          wakeEligible: wakeEligibleMail(mailSummary(outcome.bus), session.policy),
+        });
+        if (route === "discard") return;
+        const decision: MailDecision = route === "gate" ? await askMailDecision(session) : "queue";
+        const routing = routeDecision(decision);
+        if (routing === null) return;
         try {
           await pi.sendMessage(
             { customType: AI_BADGER_CUSTOM_TYPE, content: outcome.content, display: true },
@@ -829,6 +864,9 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
   });
 
   pi.on("before_agent_start", async (_event, ctx) => {
+    // A user prompt is not mail's transport: in a UI session mail waits for the decision
+    // gate (ADR 2026-12-08). Headless keeps the seam — no user, and losing mail is worse.
+    if (ctx.hasUI !== false) return undefined;
     const { injection, notices } = await router.beforeAgentStart(deliveryCtx(ctx));
     for (const notice of notices) ctx.ui.notify(notice, "warning");
     return injection; // undefined = inject nothing this turn
@@ -840,6 +878,9 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
   // call and vanish. A turn without tool results is the run's last: its mail stays in the
   // store for the timer's wake routing or the next run, so delivery never adds an LLM call.
   pi.on("turn_end", async (event, ctx) => {
+    // In a UI session nothing steers: the tick queues new mail for the next prompt, so a
+    // running turn is never pre-empted (ADR 2026-12-08). Headless keeps the steer.
+    if (ctx.hasUI !== false) return undefined;
     if (event.toolResults.length === 0) return undefined;
     const { injection, notices } = await router.turnEnd(deliveryCtx(ctx));
     for (const notice of notices) ctx.ui.notify(notice, "warning");

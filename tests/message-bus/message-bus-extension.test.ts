@@ -253,15 +253,15 @@ describe("startup direct gate", () => {
 		msg({ id: 6, targetSession: null, targetProject: "p1", content: "project noise" }),
 		msg({ id: 7, targetSession: null, targetProject: null, content: "machine noise" }),
 	];
-	const confirmCtx = (answer: boolean) => ({
+	const gateCtx = (choice: string | undefined) => ({
 		...ctx(),
-		ui: { notify: () => {}, confirm: async () => answer },
+		ui: { notify: () => {}, select: async () => choice },
 	});
 
-	test("confirm-yes: user summary + agent card with triggerTurn, direct-only", async () => {
+	test("act: user summary + agent card with triggerTurn, direct-only", async () => {
 		const pi = createFakePi();
 		makeExtension(pi as never, { store: fakeStore(mixedInbox()) as never, projectId: () => "p1" });
-		await fire(pi, "session_start", {}, confirmCtx(true));
+		await fire(pi, "session_start", {}, gateCtx("act on it"));
 		const summaries = pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE);
 		expect(summaries.length).toBe(1);
 		expect(String((summaries[0]!.data as { text: string }).text)).toMatch(/1 private/);
@@ -274,11 +274,20 @@ describe("startup direct gate", () => {
 		expect(body).not.toContain("machine noise");
 	});
 
-	test("confirm-no: user summary only, nothing enters agent context (marked read)", async () => {
+	test("queue: user summary + a nextTurn card that starts nothing", async () => {
+		const pi = createFakePi();
+		makeExtension(pi as never, { store: fakeStore(mixedInbox()) as never, projectId: () => "p1" });
+		await fire(pi, "session_start", {}, gateCtx("queue it"));
+		const cards = pi.sent.filter((s) => s.message.customType === MESSAGE_BUS_CUSTOM_TYPE);
+		expect(cards.length).toBe(1);
+		expect(cards[0]!.options).toMatchObject({ deliverAs: "nextTurn", triggerTurn: false });
+	});
+
+	test("discard: user summary only, nothing enters agent context (marked read)", async () => {
 		const pi = createFakePi();
 		const store = fakeStore(mixedInbox());
 		makeExtension(pi as never, { store: store as never, projectId: () => "p1" });
-		await fire(pi, "session_start", {}, confirmCtx(false));
+		await fire(pi, "session_start", {}, gateCtx("discard it"));
 		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(1);
 		expect(pi.sent.length).toBe(0);
 		// cursor advanced past broadcasts too: a following turn_start stays silent
@@ -299,7 +308,7 @@ describe("startup direct gate", () => {
 		]);
 		(store as unknown as Record<string, unknown>).deliverDirectForSession = () => ({ messages: [], cursor: 7, droppedDirects: 0, droppedBroadcasts: 2 });
 		makeExtension(pi as never, { store: store as never, projectId: () => "p1" });
-		await fire(pi, "session_start", {}, confirmCtx(true));
+		await fire(pi, "session_start", {}, gateCtx("act on it"));
 		const summaries = pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE);
 		expect(summaries.length).toBe(1);
 		expect(String((summaries[0]!.data as { text: string }).text)).toContain("0 older directs and 2 broadcasts");

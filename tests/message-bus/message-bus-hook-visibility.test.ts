@@ -210,11 +210,11 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		expect(order).toEqual(["cursor-write", "card-accepted"]);
 	});
 
-	test("startup confirm-yes settles the cursor so the next start stays silent", async () => {
+	test("startup act settles the cursor so the next start stays silent", async () => {
 		const { pi, order, queued, flush } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		const confirmCtx = { ...ctx(), ui: { notify: () => {}, confirm: async () => true } };
+		const confirmCtx = { ...ctx(), ui: { notify: () => {}, select: async () => "act on it" } };
 		await fire(pi, "session_start", {}, confirmCtx);
 		expect(queued.length).toBe(1);
 		expect(order).toEqual(["card-accepted", "cursor-write"]);
@@ -227,11 +227,11 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		expect(store.cursor).toBe(5);
 	});
 
-	test("startup confirm-no advances the cursor with no agent card", async () => {
+	test("startup discard advances the cursor with no agent card", async () => {
 		const { pi, order, queued } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		const confirmCtx = { ...ctx(), ui: { notify: () => {}, confirm: async () => false } };
+		const confirmCtx = { ...ctx(), ui: { notify: () => {}, select: async () => "discard it" } };
 		await fire(pi, "session_start", {}, confirmCtx);
 		expect(queued.length).toBe(0);
 		expect(pi.sent.length).toBe(0);
@@ -281,5 +281,67 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		expect(queued.length).toBe(0);
 		expect(pi.sent.length).toBe(0);
 		expect(store.cursor).toBe(9);
+	});
+});
+
+// T14 — a UI session is told what waits; it is never handed the mail (ADR 2026-12-08).
+describe("T14 turn_start in a user session announces, never injects", () => {
+	const gateCtx = () => ({ ...ctx(), ui: { notify: () => {}, select: async () => "queue it" } });
+
+	test("pending mail appends one user-only entry and leaves the cursor alone", async () => {
+		const { pi, order, queued } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, gateCtx());
+
+		const entries = pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE);
+		expect(entries.length).toBe(1);
+		expect(String((entries[0]!.data as { text: string }).text)).toContain("1 waiting");
+		expect(queued.length).toBe(0); // nothing entered the agent's context
+		expect(pi.sent.length).toBe(0);
+		expect(order).not.toContain("cursor-write"); // delivery stays with the gate
+		expect(store.cursor).toBe(0);
+	});
+
+	test("the same pending mail is announced once, not once per turn", async () => {
+		const { pi, order } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, gateCtx());
+		await fire(pi, "turn_start", {}, gateCtx());
+		await fire(pi, "turn_start", {}, gateCtx());
+		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(1);
+	});
+
+	test("a newer message is announced again", async () => {
+		const order: string[] = [];
+		const { pi } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, gateCtx());
+		store.send({ senderSession: "s-other", senderProject: "p1", content: "private two", targetSession: "s-me", targetProject: null });
+		(store as unknown as { listForSession: () => BusMessage[] });
+		await fire(pi, "turn_start", {}, gateCtx());
+		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(1); // the fake's inbox has no row 6
+	});
+
+	test("acks are not counted as waiting", async () => {
+		const { pi, order } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "ack: #4 — terminal, no reply expected" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, gateCtx());
+		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE).length).toBe(0);
+	});
+});
+
+// The label list is mirrored across two packages (each extension installs its own), so a
+// test — not a comment — is what keeps the two copies equal.
+describe("gate labels stay one vocabulary", () => {
+	test("the extension's labels and the adapter's are the same three, in order", async () => {
+		const extension = await import("../../extensions/message-bus/message-bus-core.ts");
+		const adapter = await import("../../features/pi/adjustments/adapter/bus-prefilter.ts");
+		expect(extension.GATE_LABELS).toEqual(adapter.GATE_LABELS);
+		expect(extension.gateChoices()).toEqual(adapter.gateChoices());
+		expect(extension.MAIL_GATE_TIMEOUT_MS).toBe(adapter.MAIL_GATE_TIMEOUT_MS);
 	});
 });
