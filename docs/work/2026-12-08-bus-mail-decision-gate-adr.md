@@ -81,11 +81,13 @@ instead of the old yes/no confirm.
   the `turn_start` reminder still surface it. Previously the seams injected on
   every prompt.
 - **The consume window is the dialog's lifetime.** The delivery script consumes
-  the batch inside its transaction, before the card is shown, so a `/reload`
-  during an open card (same session id) has nothing left to re-read. The tick
-  re-queues the batch with `nextTurn` when the generation changed under the
-  dialog, and logs when even that fails; `/new`, `/fork` and `/clone` get a new
-  session id whose first read re-delivers the mail.
+  the batch inside its transaction, before the card is shown. A rebind under an
+  open card or under a running spawn cannot be re-read: the new read is
+  `id > cursor` on the same session id, and a *new* session id never matches rows
+  addressed to the old one (`target_session = ?`). The tick therefore re-queues
+  the consumed batch with `nextTurn` on every rebind path — dialog and spawn —
+  and logs when even that fails; the rows stay in the user DB, and the old
+  session's `/messages` still lists them.
 - **A dialog can appear at any time in an idle session.** It is a `select`, so
   it takes the editor until answered or timed out. A session left idle with mail
   waiting will show it once per delivered batch.

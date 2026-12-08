@@ -673,13 +673,13 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		} catch (error) {
 			return `message-bus unavailable: ${error instanceof Error ? error.message : String(error)}`;
 		}
-		// A1: on stores with the peek seam, read WITHOUT advancing so the card is
-		// accepted before the cursor passes it; the cursor settles after the post
-		// (or after a "no"). Old stores keep deliver-then-post, byte for byte.
+		// A1: on stores with the peek seam, read WITHOUT advancing so the headless card is
+		// accepted before the cursor passes it; the cursor settles after the post. The UI
+		// gate consumes BEFORE it asks (S1: one surface, one card), so there the settle
+		// happens first. Old stores keep deliver-then-post, byte for byte.
 		const peekDirect = store.peekDirectForSession;
-		let cardRejected = false;
 		const settleCursor = (): void => {
-			if (!peekDirect || cardRejected) return;
+			if (!peekDirect) return;
 			try {
 				deliverDirectBatch(store, sessionId, resolvePid(ctx));
 			} catch (error) {
@@ -687,16 +687,25 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			}
 		};
 		const postStartupCard = (directs: BusMessage[], ids: number[], decision: MailDecision): void => {
+			const details = { kind: "delivery", count: directs.length, ids };
 			if (!peekDirect) {
 				// old path: a throw propagates to the session_start guard, as before
-				sendCard(composeDeliveryNotice(directs), { kind: "delivery", count: directs.length, ids }, decision);
+				sendCard(composeDeliveryNotice(directs), details, decision);
 				return;
 			}
 			try {
-				sendCard(composeDeliveryNotice(directs), { kind: "delivery", count: directs.length, ids }, decision);
+				sendCard(composeDeliveryNotice(directs), details, decision);
 			} catch (error) {
-				cardRejected = true;
-				console.error("ai-badger message-bus: startup card rejected — fail-open, cursor held for redelivery", error);
+				// The cursor has already moved in the gate path, so there is no redelivery to
+				// fall back on: retry once without a turn, then say where the mail went.
+				try {
+					sendCard(composeDeliveryNotice(directs), details, "queue");
+				} catch {
+					console.error(
+						"ai-badger message-bus: startup card rejected and the batch is already marked read — read it from /messages",
+						error,
+					);
+				}
 			}
 		};
 		let batch: { messages: BusMessage[]; cursor: number; droppedDirects?: number; droppedBroadcasts?: number };
@@ -707,6 +716,9 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			return `message-bus startup check failed (mail stays queued): ${error instanceof Error ? error.message : String(error)}`;
 		}
 		const directs = batch.messages;
+		// Acks are terminal by protocol: the startup gate drops them exactly as the adapter's
+		// tick does — marked read, no card, no dialog (MUST-1).
+		const actionable = directs.filter((m) => !isAck(m.content));
 		// P4: present counts or unknown (old stores) — unknown keeps today's
 		// silence, never a zero-drop claim.
 		const stats: StartupDropStats | undefined =
@@ -732,10 +744,22 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			settleCursor();
 			return "no new private messages.";
 		}
-		const notice = composeDirectStartNotice(directs, stats);
-		const ids = directs.map((m) => m.id);
+		if (actionable.length === 0) {
+			// Ack-only startup: nothing to decide, nothing to wake. The user-only entry is
+			// the whole record — the same silence the terminal protocol asks for.
+			const text = `message-bus: ${directs.length} ack${directs.length === 1 ? "" : "s"} marked read (terminal, no action)`;
+			try {
+				pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text, count: 0, ids: [] });
+			} catch (error) {
+				console.error("ai-badger message-bus: startup summary append failed — fail-open", error);
+			}
+			settleCursor();
+			return text;
+		}
+		const notice = composeDirectStartNotice(actionable, stats);
+		const ids = actionable.map((m) => m.id);
 		try {
-			pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text: notice, count: directs.length, ids, ...(stats ?? {}) });
+			pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text: notice, count: actionable.length, ids, ...(stats ?? {}) });
 		} catch (error) {
 			console.error("ai-badger message-bus: startup summary append failed — fail-open", error);
 		}
@@ -743,22 +767,23 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			// No dialog surface. Headless (print/json): surface to the agent so the mail is
 			// not silently consumed. A UI without one: queue it — a UI session never gets
 			// mail pushed into a turn. A1: the cursor settles after the card is accepted.
-			postStartupCard(directs, ids, uiSession(ctx) ? "queue" : "act");
+			postStartupCard(actionable, ids, uiSession(ctx) ? "queue" : "act");
 			settleCursor();
 			return notice;
 		}
 		try {
 			// The same three-way gate the adapter's tick offers (act / queue / discard).
-			// CONSUME FIRST: the adapter's timer is already armed and would otherwise spawn,
-			// read these same rows (the peek above did not advance the cursor) and raise a
-			// second card for the same mail. One surface, one batch, one decision.
+			// CONSUME FIRST: the adapter's timer may already be armed (handler order is not
+			// fixed) and would otherwise spawn, read these same rows (the peek above did not
+			// advance the cursor) and raise a second card for the same mail. One surface,
+			// one batch, one decision.
 			settleCursor();
 			const decision = await askDecision(ctx, "message-bus: private messages");
-			if (decision !== "discard") postStartupCard(directs, ids, decision);
+			if (decision !== "discard") postStartupCard(actionable, ids, decision);
 			return notice;
 		} catch (error) {
 			console.error("ai-badger message-bus: startup gate failed — queueing instead of losing mail", error);
-			postStartupCard(directs, ids, "queue");
+			postStartupCard(actionable, ids, "queue");
 			settleCursor();
 			return notice;
 		}

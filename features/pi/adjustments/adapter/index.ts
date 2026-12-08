@@ -612,7 +612,11 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
         state,
         decision.tickFingerprint,
       );
-      if (busSession !== session || busGeneration !== session.gen) return;
+      if (busSession !== session || busGeneration !== session.gen) {
+        // The spawn consumed the batch before the rebind: re-queue it rather than swallow it.
+        if (outcome.kind === "context" && advanceAllowed(outcome)) await requeueConsumed(outcome.content);
+        return;
+      }
 
       if (!advanceAllowed(outcome)) {
         // failure marker / error / timeout: the cursor may not have moved — the watermark
@@ -640,15 +644,16 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
           } finally {
             state.inFlight = false;
           }
-          // A session replacement during the dialog leaves nothing to deliver to — but the
-          // store txn already consumed the batch, so drop it only after a re-queue attempt.
-          if (busSession !== session || busGeneration !== session.gen) {
-            await requeueConsumed(outcome.content);
-            return;
-          }
+          // A session replacement during the dialog leaves nothing to deliver to, and the
+          // store txn already consumed the batch. An explicit discard still wins; anything
+          // else is re-queued for the next prompt.
         }
         const routing = routeDecision(decision);
         if (routing === null) return;
+        if (busSession !== session || busGeneration !== session.gen) {
+          await requeueConsumed(outcome.content);
+          return;
+        }
         try {
           await pi.sendMessage(
             { customType: AI_BADGER_CUSTOM_TYPE, content: outcome.content, display: true },

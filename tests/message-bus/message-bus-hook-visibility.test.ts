@@ -174,18 +174,22 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		rmSync(dir, { recursive: true, force: true });
 	});
 
-	test("startup reject holds the cursor so the next start redelivers", async () => {
+	test("startup rejects the turn-starting card but retries once without a turn", async () => {
 		const { pi, order, queued, setRejectCards } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
 		setRejectCards(true);
-		await fire(pi, "session_start", {}, ctx({ hasUI: false })); // headless ctx (no confirm surface); fail-open: must not throw
-		expect(queued.length).toBe(0);
-		expect(order).toEqual([]); // cursor held — mail stays queued
+		await fire(pi, "session_start", {}, ctx({ hasUI: false })); // headless ctx; fail-open: must not throw
+		expect(queued.length).toBe(0); // the followUp card was rejected
+		// ...and the batch is not lost: the retry rides the next prompt instead.
+		expect(pi.sent.at(-1)!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+		expect(order).toContain("cursor-write"); // consumed once, delivered once
+		const delivered = pi.sent.length;
 		setRejectCards(false);
 		await fire(pi, "session_start", {}, ctx({ hasUI: false }));
-		expect(queued.length).toBe(1);
-		expect(order).toEqual(["card-accepted", "cursor-write"]);
+		expect(queued.length).toBe(0); // nothing left to redeliver
+		expect(pi.sent.length).toBe(delivered); // and no second card
+		expect(store.cursor).toBe(5);
 	});
 
 	test("old store without peek keeps deliver-then-post order", async () => {

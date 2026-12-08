@@ -295,6 +295,38 @@ describe("startup direct gate", () => {
 		expect(pi.sent.length).toBe(0);
 	});
 
+	test("an ack-only direct raises no dialog and no card (MUST-1)", async () => {
+		const pi = createFakePi();
+		let asked = 0;
+		const store = fakeStore([msg({ id: 5, targetSession: "s-me", content: "ack: #4 — terminal, no reply expected" })]);
+		makeExtension(pi as never, { store: store as never, projectId: () => "p1" });
+		const gateCtx = {
+			...ctx(),
+			ui: {
+				notify: () => {},
+				select: async () => {
+					asked += 1;
+					return "act on it";
+				},
+			},
+		};
+		await fire(pi, "session_start", {}, gateCtx);
+		expect(asked).toBe(0); // acks are terminal: no modal for them
+		expect(pi.sent.length).toBe(0);
+		const entries = pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE);
+		expect(entries.length).toBe(1);
+		expect(String((entries[0]!.data as { text: string }).text)).toContain("ack");
+	});
+
+	test("a UI context without a select sink queues at startup instead of injecting (NIT-3)", async () => {
+		const pi = createFakePi();
+		makeExtension(pi as never, { store: fakeStore(mixedInbox()) as never, projectId: () => "p1" });
+		await fire(pi, "session_start", {}, ctx()); // hasUI: true, no select
+		const cards = pi.sent.filter((s) => s.message.customType === MESSAGE_BUS_CUSTOM_TYPE);
+		expect(cards.length).toBe(1);
+		expect(cards[0]!.options).toMatchObject({ deliverAs: "nextTurn", triggerTurn: false });
+	});
+
 	test("broadcasts only: user-only entry, no agent card (PKG-4 intentional change)", async () => {
 		// Reason (PKG-4/P4): the startup cursor lands past MAX(id), so broadcasts
 		// predating the session were ALWAYS consumed — the old silence made that

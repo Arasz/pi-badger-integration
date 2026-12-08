@@ -511,11 +511,12 @@ describe("push-delivery wiring", () => {
     const first = h.fireTick(); // opens the card and waits
     await settle(); // let the spawn + probe settles run
     probeResult = ok(fp(8, 8, 1, 2)); // new mail lands while the card is open
-    await h.fireTick(); // must be a no-op: the tick is held
-    expect(ctx.gates).toHaveLength(1);
+    const second = h.fireTick(); // must be a no-op: the tick is held
+    await settle();
+    expect(ctx.gates).toHaveLength(1); // the assertion names the property, so a red is readable
 
     answer("queue it");
-    await first;
+    await Promise.all([first, second]);
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
   });
@@ -550,6 +551,46 @@ describe("push-delivery wiring", () => {
     await pending;
 
     // The store txn already consumed it; the next prompt must still see it.
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+  });
+
+  test("T17b: an explicit discard still wins when the session rebound under the card", async () => {
+    deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
+    const h = await loadBusAdapter({ probe, deliver });
+    let answer!: (choice: string) => void;
+    const ctx = busCtx(dir, { idle: true });
+    (ctx.ui as { select: unknown }).select = (title: string, options: string[], optionsArg?: unknown) => {
+      ctx.gates.push({ title, options, optionsArg });
+      return new Promise<string | undefined>((resolve) => {
+        answer = (choice) => resolve(choice);
+      });
+    };
+    await h.start(ctx);
+
+    const pending = h.fireTick();
+    await settle();
+    await h.start(busCtx(dir, { idle: true }));
+    answer("discard it");
+    await pending;
+    expect(h.sent).toHaveLength(0);
+  });
+
+  test("T19: a rebind during the spawn re-queues the batch instead of swallowing it", async () => {
+    let finish!: (outcome: DeliveryOutcome) => void;
+    const slowDeliver = () =>
+      new Promise<DeliveryOutcome>((resolve) => {
+        finish = resolve;
+      });
+    const h = await loadBusAdapter({ probe, deliver: slowDeliver });
+    await h.start(busCtx(dir, { idle: true, choice: "act on it" }));
+
+    const pending = h.fireTick();
+    await settle(); // the spawn is in flight (5-30 s in production)
+    await h.start(busCtx(dir, { idle: true })); // /reload under the spawn
+    finish({ kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } });
+    await pending;
+
     expect(h.sent).toHaveLength(1);
     expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
   });

@@ -328,8 +328,9 @@ An unanswered dialog (120 s) queues. Headless sessions (`ctx.hasUI === false`)
 keep the old in-turn delivery: there is no user to ask, and losing the mail is
 worse than a turn. A UI session without a `select` sink queues instead (it is
 still a user session — it never gets mail pushed into a turn). Ack-only batches
-are dropped on the **gate path** (the idle tick and the startup gate); the
-explicit `check` and the headless seams do not filter acks.
+are dropped on both gate paths — the adapter's idle tick and the startup gate
+(one user-only line, no dialog); the explicit `check` and the headless seams do
+not filter acks.
 
 
 ## The pi-mcp-tools extension: retired in favour of built-in MCP
@@ -569,9 +570,10 @@ A 2 s per-session timer probes the bus fingerprint and spawns the project's
 delivery script only when something changed. What comes back goes through the
 gate, never straight into the agent (ADR [2026-12-08](../work/2026-12-08-bus-mail-decision-gate-adr.md)):
 
-- an **ack-only** batch is dropped on the gate path — `ack:` is terminal by
-  protocol. The explicit `check` and the headless seams do not filter acks: they
-  are requested or have no user to ask;
+- an **ack-only** batch is dropped on both gate paths — the idle tick and the
+  extension's startup gate: `ack:` is terminal by protocol. The explicit `check`
+  and the headless seams do not filter acks: they are requested, or have no user
+  to ask;
 - an **idle** session is asked with `ctx.ui.select` (act / queue / discard,
   120 s, unanswered ⇒ queue);
 - a **busy** session queues (`nextTurn`): mail never steers into a running
