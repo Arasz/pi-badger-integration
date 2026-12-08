@@ -1,7 +1,14 @@
 {
-    "lastUpdated": "2026-12-05",
+    "lastUpdated": "2026-12-08",
     "next": null,
     "completedTasks": [
+        {
+            "id": "pbi-bus-mail-decision-gate",
+            "title": "Bus mail waits for act / queue / discard; ack wakes removed",
+            "pr": "https://github.com/Arasz/pi-badger-integration/pull/108",
+            "finished": "2026-12-08",
+            "summary": "Incoming bus mail started agent runs by itself. Measured in ~/.pi/agent/sessions for 2026-12-08: 13 sessions, 935 mail wakes, 476 of them pure acks. Path: an ack is a project broadcast, the Python store counts a project row as addressed, and bus-prefilter's wakeRoute answered 'addressed + idle' with followUp + triggerTurn; before_agent_start and turn_end also injected and steered mail. Replaced the wake matrix with a decision gate (decideMail/routeDecision): act = followUp+triggerTurn, queue = nextTurn (no turn), discard = nothing; offered through ctx.ui.select (TUI and RPC; ctx.ui.custom is TUI-only), 120 s timeout queues. Ack-only batches are dropped on both gate paths (tick and startup); a busy session queues and never steers; in a UI session the adapter seams inject nothing and turn_start only appends a user-only reminder. Headless (hasUI === false) keeps in-turn delivery, and both packages use that one predicate. The startup gate consumes before it asks, so the adapter timer cannot gate the same rows; a rebind under a card or under a spawn re-queues the consumed batch (explicit discard excepted). Three review rounds (code-reviewer) found nothing load-bearing left; each MUST/SHOULD fix is pinned by a test that goes red when reverted, including the inFlight hold and the 120 s timeout. bun run test 2044 pass / 0 fail, typecheck clean; vendored to ai-badger (features/pi 252 pass) and bun publish --check reports in sync. ADR docs/work/2026-12-08-bus-mail-decision-gate-adr.md."
+        },
         {
             "id": "pbi-pi-18-extension-dependency-adjustments",
             "title": "pi 1.8.0 dependency bump and five extension adjustments",
