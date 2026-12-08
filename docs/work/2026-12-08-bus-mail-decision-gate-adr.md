@@ -87,7 +87,8 @@ instead of the old yes/no confirm.
   addressed to the old one (`target_session = ?`). The tick therefore re-queues
   the consumed batch with `nextTurn` on every rebind path — dialog and spawn —
   and logs when even that fails; the rows stay in the user DB, and the old
-  session's `/messages` still lists them.
+  session's `/messages` still lists them. The one exception is an explicit
+  `discard it` answered after a rebind: the answer wins and nothing is re-queued.
 - **A dialog can appear at any time in an idle session.** It is a `select`, so
   it takes the editor until answered or timed out. A session left idle with mail
   waiting will show it once per delivered batch.

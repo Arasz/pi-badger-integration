@@ -746,10 +746,12 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		}
 		if (actionable.length === 0) {
 			// Ack-only startup: nothing to decide, nothing to wake. The user-only entry is
-			// the whole record — the same silence the terminal protocol asks for.
-			const text = `message-bus: ${directs.length} ack${directs.length === 1 ? "" : "s"} marked read (terminal, no action)`;
+			// the whole record — the same silence the terminal protocol asks for, plus the
+			// swept-past counts when the store knows them (never a zero-drop claim).
+			const acks = `message-bus: ${directs.length} ack${directs.length === 1 ? "" : "s"} marked read (terminal, no action)`;
+			const text = stats && dropped > 0 ? `${acks} (${formatDropLine(stats)})` : acks;
 			try {
-				pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text, count: 0, ids: [] });
+				pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text, count: 0, ids: [], ...(stats ?? {}) });
 			} catch (error) {
 				console.error("ai-badger message-bus: startup summary append failed — fail-open", error);
 			}
