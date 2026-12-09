@@ -303,6 +303,36 @@ export function isAckBatch(content: unknown): boolean {
 }
 
 /**
+ * One-line human summary of a delivered batch, for the decision dialog's title. The user
+ * must see WHAT they are deciding about: without this the card offers act / queue /
+ * discard for a batch they cannot read. User-only (a dialog title), never agent context.
+ */
+export function summarizeMailBatch(content: unknown, cap = 120): string {
+  const text = typeof content === "string" ? content.trim() : "";
+  let bodies: string[] = [];
+  if (text !== "") {
+    try {
+      bodies = deliveredBodies(JSON.parse(text)) ?? [];
+    } catch {
+      bodies = [];
+    }
+    if (bodies.length === 0 && text.split("\n").every((line) => line.trim() === "" || line.trim().startsWith("{"))) {
+      try {
+        bodies = deliveredBodies(text.split("\n").filter((line) => line.trim() !== "").map((line) => JSON.parse(line))) ?? [];
+      } catch {
+        bodies = [];
+      }
+    }
+  }
+  if (bodies.length === 0) return "1 new message";
+  const first = bodies[0]!.replace(/\s+/g, " ").trim();
+  const excerpt = first.length > cap ? `${first.slice(0, cap)}…` : first;
+  const label = bodies.length === 1 ? "1 new message" : `${bodies.length} new messages`;
+  const more = bodies.length > 1 ? ` (+${bodies.length - 1} more)` : "";
+  return `${label} — \u201c${excerpt}\u201d${more}`;
+}
+
+/**
  * The route for one delivered batch, before any UI: acks are dropped, an idle eligible
  * batch is offered to the user, everything else queues for the next prompt. A busy session
  * is never steered — mail does not take priority over running work.

@@ -2,10 +2,14 @@
 
 A `wait`-blocked turn wakes on new message-bus mail — no check loop needed.
 The wait checks the bus internally **every second** (fixed 1 s tick, one shared
-timer for every pending wait) and resolves with `observed: "mail"`. Mail
-delivery then follows on the turn the wait resolves into (the `turn_start`
-hook delivers, like any other turn boundary — see the message-bus card, or run
-`message-bus check` for the same mail).
+timer for every pending wait) and resolves with `observed: "mail"`.
+
+Mail does not arrive with that wake. In a user session the `turn_start` hook only
+appends a user-only reminder (`N waiting — /messages to read`); delivery belongs
+to the decision gate (act / queue / discard). So after `observed: "mail"`, run
+`message-bus check` to bring the mail into the turn, or read it with `/messages`.
+A headless run (`-p`, `--mode json`) still gets the card in the turn it is
+starting, without a new turn.
 
 Background: `docs/work/2026-09-09-pi-wait-wake-message-bus.md` (F1–F5 prove no
 push path reaches a wait-held turn cross-process, which is why the check lives
@@ -69,11 +73,14 @@ process has already been reaped. See the
 - **Kill switch.** `PI_BADGER_MESSAGE_BUS=0` disables the tick along with the
   delivery hooks; the `check` tool stays.
 - **Delivery is gated.** Mail does not enter a session by itself: the adapter's
-  tick and the extension's startup hook offer act / queue / discard (see
-  [the ADR](../work/2026-12-08-bus-mail-decision-gate-adr.md)). The `wait` tick
-  still wakes a waiting turn, and the mail then follows the same gate; with
-  `AI_BADGER_PI_BUS_WAKE=off` nothing wakes on its own, so use `check`,
-  `/messages`, or the reminder the `turn_start` hook appends.
+  tick and the extension's startup hook offer act / queue / discard, and the
+  dialog title carries the mail's own excerpt so the choice is made on content
+  the user can read (see [the ADR](../work/2026-12-08-bus-mail-decision-gate-adr.md)).
+  `AI_BADGER_PI_BUS_WAKE=off` disables the **adapter's timer** only — not every
+  wake: a pending `wait` still resolves on new mail (its own tick checks
+  `PI_BADGER_MESSAGE_BUS`), and `turn_start` still appends the reminder. With the
+  timer off, mail reaches the agent through `check`, `/messages`, or a `wait`
+  wake that is then checked.
 - **No polling-guard cost.** The internal tick is not a `delegate list`
   call — manual `delegate list`/`log`/`results` polling is still blocked
   (4th call in 120 s), and a shell `sleep` loop is still redirected to `wait`.
