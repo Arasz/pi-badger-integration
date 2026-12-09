@@ -514,8 +514,14 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 
 	const hooksDisabled = (): boolean => env[MESSAGE_BUS_ENV] === "0";
 
-	const sendCard = (content: string, details: Record<string, unknown>, decision: MailDecision): void => {
-		const routing = routeDecision(decision);
+	/** `passive` is the headless hook's routing: the card rides the turn that is already
+	 * running, exactly as before the gate existed. It must not be `nextTurn` (a `-p` run
+	 * may never have a next prompt) and it must not `triggerTurn` (no new agent work). */
+	type CardMode = MailDecision | "passive";
+
+	const sendCard = (content: string, details: Record<string, unknown>, mode: CardMode): void => {
+		const routing =
+			mode === "passive" ? { deliverAs: "followUp" as const, triggerTurn: false } : routeDecision(mode);
 		if (routing === null) return; // discard: nothing enters the session
 		pi.sendMessage({ customType: MESSAGE_BUS_CUSTOM_TYPE, content, display: true, details }, routing);
 	};
@@ -549,7 +555,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 
 	/** Shared check: deliver + card when there is new mail. Returns human text
 	 * with the identity header first (P2 co-order: header → body). */
-	const runCheck = (ctx: ExtensionContext, decision: MailDecision): { text: string; cursor: number } => {
+	const runCheck = (ctx: ExtensionContext, mode: CardMode): { text: string; cursor: number } => {
 		const sessionId = resolveSid(ctx);
 		if (!sessionId) return { text: "message-bus unavailable: no session id (sessionManager.getSessionId() answered empty)", cursor: 0 };
 		let store: BusStore;
@@ -575,7 +581,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		}
 		if (result.messages.length === 0) return { text: `${header}\nno new messages.`, cursor: result.cursor };
 		const notice = `${header}\n${composeDeliveryNotice(result.messages)}`;
-		sendCard(notice, { kind: "delivery", count: result.messages.length, ids: result.messages.map((m) => m.id) }, decision);
+		sendCard(notice, { kind: "delivery", count: result.messages.length, ids: result.messages.map((m) => m.id) }, mode);
 		return { text: notice, cursor: result.cursor };
 	};
 
@@ -595,7 +601,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			return { text: `message-bus unavailable: ${error instanceof Error ? error.message : String(error)}`, cursor: 0 };
 		}
 		const peek = store.peekForSession;
-		if (!peek) return runCheck(ctx, "act");
+		if (!peek) return runCheck(ctx, "passive");
 		const projectId = resolvePid(ctx);
 		const header = formatIdentityHeader(sessionId, projectId);
 		let preview: { messages: BusMessage[]; cursor: number };
@@ -611,10 +617,10 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			}
 			return { text: `message-bus check failed (mail stays queued): ${error instanceof Error ? error.message : String(error)}`, cursor };
 		}
-		if (preview.messages.length === 0) return runCheck(ctx, "act");
+		if (preview.messages.length === 0) return runCheck(ctx, "passive");
 		const notice = `${header}\n${composeDeliveryNotice(preview.messages)}`;
 		try {
-			sendCard(notice, { kind: "delivery", count: preview.messages.length, ids: preview.messages.map((m) => m.id) }, "act");
+			sendCard(notice, { kind: "delivery", count: preview.messages.length, ids: preview.messages.map((m) => m.id) }, "passive");
 		} catch (error) {
 			console.error("ai-badger message-bus: hook card rejected — fail-open, cursor held for redelivery", error);
 			let cursor = 0;
@@ -686,15 +692,15 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 				console.error("ai-badger message-bus: startup cursor advance failed — fail-open, next turn redelivers", error);
 			}
 		};
-		const postStartupCard = (directs: BusMessage[], ids: number[], decision: MailDecision): void => {
+		const postStartupCard = (directs: BusMessage[], ids: number[], mode: MailDecision): void => {
 			const details = { kind: "delivery", count: directs.length, ids };
 			if (!peekDirect) {
 				// old path: a throw propagates to the session_start guard, as before
-				sendCard(composeDeliveryNotice(directs), details, decision);
+				sendCard(composeDeliveryNotice(directs), details, mode);
 				return;
 			}
 			try {
-				sendCard(composeDeliveryNotice(directs), details, decision);
+				sendCard(composeDeliveryNotice(directs), details, mode);
 			} catch (error) {
 				// The cursor has already moved in the gate path, so there is no redelivery to
 				// fall back on: retry once without a turn, then say where the mail went.
@@ -847,10 +853,12 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		if (pending.length === 0) return;
 		const maxId = pending[pending.length - 1]!.id;
 		if (announced.sessionId === sessionId && announced.maxId >= maxId) return;
-		announced = { sessionId, maxId };
 		const text = `message-bus: ${pending.length} waiting — /messages to read`;
 		try {
 			pi.appendEntry<MessageBusStartCardData>(MESSAGE_BUS_START_ENTRY_TYPE, { text, count: pending.length, ids: pending.map((m) => m.id) });
+			// Recorded only on success: a failed announcement must stay eligible for a retry
+			// on the next turn, or the reminder is lost until newer mail arrives.
+			announced = { sessionId, maxId };
 		} catch (error) {
 			console.error("ai-badger message-bus: pending reminder failed — fail-open", error);
 		}

@@ -27,6 +27,7 @@ import {
   managerSessionId,
   pollSecsFromEnv,
   routeDecision,
+  summarizeMailBatch,
   wakeEligibleMail,
   wakePolicyFromEnv,
   type BusFingerprint,
@@ -355,6 +356,23 @@ describe("A8: the decision gate — act / queue / discard", () => {
     expect(routeDecision("act")).toEqual({ deliverAs: "followUp", triggerTurn: true });
     expect(routeDecision("queue")).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
     expect(routeDecision("discard")).toBeNull();
+  });
+
+  test("T5a: the dialog title carries the batch's own excerpt, so the user sees what they decide", () => {
+    const one = summarizeMailBatch(JSON.stringify({ sender: { sessionId: "s" }, content: "review request: PR #1028\nsecond line" }));
+    expect(one).toContain("1 new message");
+    expect(one).toContain("review request: PR #1028 second line"); // whitespace collapsed, readable
+    const two = summarizeMailBatch(
+      JSON.stringify([
+        { sender: { sessionId: "s" }, content: "first body" },
+        { sender: { sessionId: "t" }, content: "second body" },
+      ]),
+    );
+    expect(two).toContain("2 new messages");
+    expect(two).toContain("(+1 more)");
+    expect(summarizeMailBatch("not json")).toBe("1 new message"); // fail-open: a title, never a throw
+    expect(summarizeMailBatch(undefined)).toBe("1 new message");
+    expect(summarizeMailBatch(JSON.stringify({ sender: {}, content: "x".repeat(400) })).length).toBeLessThan(200);
   });
 
   test("T5: the dialog offers three choices and an unanswered one queues", () => {

@@ -344,6 +344,35 @@ describe("T14 turn_start in a user session announces, never injects", () => {
 		expect(order).not.toContain("cursor-write");
 	});
 
+	test("the headless hook keeps its passive routing: followUp, no triggerTurn", async () => {
+		const { pi, queued, flush } = deferredPi();
+		const store = trackingStore([], [msg({ id: 5, content: "private one" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		await fire(pi, "turn_start", {}, ctx({ hasUI: false }));
+		expect(queued).toHaveLength(1);
+		expect(queued[0]!.options).toEqual({ deliverAs: "followUp", triggerTurn: false }); // no new agent work
+		flush();
+	});
+
+	test("a failed reminder stays eligible for the next turn and announces once it lands", async () => {
+		const { pi, order } = deferredPi();
+		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
+		makeExtension(pi as never, { store, projectId: () => "p1" });
+		let failures = 1;
+		const inner = pi.appendEntry.bind(pi);
+		pi.appendEntry = (customType, data) => {
+			if (customType === MESSAGE_BUS_START_ENTRY_TYPE && failures > 0) {
+				failures -= 1;
+				throw new Error("session write failed");
+			}
+			inner(customType, data);
+		};
+		await fire(pi, "turn_start", {}, gateCtx()); // appendEntry throws: nothing recorded
+		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE)).toHaveLength(0);
+		await fire(pi, "turn_start", {}, gateCtx()); // retried, not suppressed by the dedupe
+		expect(pi.entries.filter((e) => e.customType === MESSAGE_BUS_START_ENTRY_TYPE)).toHaveLength(1);
+	});
+
 	test("acks are not counted as waiting", async () => {
 		const { pi, order } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "ack: #4 — terminal, no reply expected" })]);

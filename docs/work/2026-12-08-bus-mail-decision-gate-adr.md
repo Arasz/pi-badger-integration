@@ -81,14 +81,21 @@ instead of the old yes/no confirm.
   the `turn_start` reminder still surface it. Previously the seams injected on
   every prompt.
 - **The consume window is the dialog's lifetime.** The delivery script consumes
-  the batch inside its transaction, before the card is shown. A rebind under an
-  open card or under a running spawn cannot be re-read: the new read is
-  `id > cursor` on the same session id, and a *new* session id never matches rows
-  addressed to the old one (`target_session = ?`). The tick therefore re-queues
-  the consumed batch with `nextTurn` on every rebind path — dialog and spawn —
-  and logs when even that fails; the rows stay in the user DB, and the old
-  session's `/messages` still lists them. The one exception is an explicit
-  `discard it` answered after a rebind: the answer wins and nothing is re-queued.
+  the batch inside its transaction, before the card is shown, and a rebind cannot
+  re-read it: the next read is `id > cursor` on the same session id, and a *new*
+  session id never matches rows addressed to the old one (`target_session = ?`).
+  Recovery is therefore owned by the runtime that consumed it:
+  - `session_shutdown` runs while the runtime is still alive (pi invalidates the
+    runner only after it), so a card still open at `/reload`, `/new`, `/quit` or
+    a process exit **queues the batch with `nextTurn` right there**. A successful
+    route clears the pending record first, so nothing is delivered twice.
+  - A rebind detected inside the tick (after the spawn) makes one best-effort
+    `nextTurn` attempt from the same runtime and logs when it fails.
+  - If no shutdown runs at all (a killed process), the rows stay in the user DB
+    and `message-bus list` still shows them; the session cursor has moved, so the
+    batch does not redeliver by itself.
+  The one exception is an explicit `discard it` answered after a rebind: the
+  answer wins and nothing is re-queued.
 - **A dialog can appear at any time in an idle session.** It is a `select`, so
   it takes the editor until answered or timed out. A session left idle with mail
   waiting will show it once per delivered batch.

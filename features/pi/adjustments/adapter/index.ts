@@ -67,6 +67,7 @@ import {
   managerSessionId,
   pollSecsFromEnv,
   routeDecision,
+  summarizeMailBatch,
   wakeEligibleMail,
   wakePolicyFromEnv,
   type BusFingerprint,
@@ -508,16 +509,19 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
     }
   }
 
-  /** The decision gate: ask the user what to do with one delivered batch. No UI, a throw,
-   * or an unanswered dialog all mean queue — an unanswered card never starts a turn. */
-  async function askMailDecision(session: BusSession): Promise<MailDecision> {
+  /** The decision gate: ask the user what to do with one delivered batch. The title carries
+   * the batch's own excerpt, so the user decides on content they can read; it stays visible
+   * for the whole dialog (the card is the only surface, and it never reaches the agent). No
+   * UI, a throw, or an unanswered dialog all mean queue — an unanswered card never starts a
+   * turn. */
+  async function askMailDecision(session: BusSession, content: string): Promise<MailDecision> {
     const ctx = session.ctx as ExtensionContext & { hasUI?: boolean };
     const select = (ctx.ui as unknown as { select?: unknown } | undefined)?.select;
     if (ctx.hasUI === false || typeof select !== "function") return "queue";
     try {
       const choice = await (
         select as (title: string, choices: string[], opts?: { timeout?: number }) => Promise<string | undefined>
-      ).call(ctx.ui, "ai-badger: new message", gateChoices(), { timeout: MAIL_GATE_TIMEOUT_MS });
+      ).call(ctx.ui, `ai-badger: ${summarizeMailBatch(content)}`, gateChoices(), { timeout: MAIL_GATE_TIMEOUT_MS });
       return decisionFromChoice(choice);
     } catch {
       // a torn-down UI or a stale ctx: the mail stays queued, never lost, never a turn
@@ -582,6 +586,30 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
     }
   }
 
+  /** The batch whose card is open. A `/reload`, `/new` or quit during the dialog would
+   * otherwise lose it: the store txn already consumed it and the old runtime's
+   * `sendMessage` throws once the reload completes (pi 1.8.0 invalidates the runner).
+   * session_shutdown therefore queues it while the runtime is still alive; a successful
+   * route clears it, so nothing is delivered twice. */
+  let pendingGate: { generation: number; content: string } | null = null;
+
+  async function flushPendingGate(): Promise<void> {
+    const pending = pendingGate;
+    pendingGate = null;
+    if (pending === null) return;
+    try {
+      await pi.sendMessage(
+        { customType: AI_BADGER_CUSTOM_TYPE, content: pending.content, display: true },
+        { deliverAs: "nextTurn", triggerTurn: false },
+      );
+    } catch (error) {
+      console.error(
+        "ai-badger: mail consumed for an open decision card could not be queued at shutdown — read it with message-bus list",
+        error,
+      );
+    }
+  }
+
   /** One timer tick (C1 as amended). Full try/catch and a generation re-check after every
    * await: a stale callback must never throw out of the interval (F7) and never touch a
    * dead session. */
@@ -635,25 +663,36 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
         });
         if (route === "discard") return;
         let decision: MailDecision = "queue";
+        const gate = { generation: session.gen, content: outcome.content };
         if (route === "gate") {
           // Hold the tick while the dialog is open: a later tick must not stack a second
           // card behind this one (the seam decorator reads the same flag).
+          pendingGate = gate;
           state.inFlight = true;
           try {
-            decision = await askMailDecision(session);
+            decision = await askMailDecision(session, outcome.content);
           } finally {
             state.inFlight = false;
           }
           // A session replacement during the dialog leaves nothing to deliver to, and the
           // store txn already consumed the batch. An explicit discard still wins; anything
-          // else is re-queued for the next prompt.
+          // else is re-queued for the next prompt — unless session_shutdown already queued
+          // it while the runtime was alive (it clears pendingGate), which is the only path
+          // that works once a reload has invalidated this runner.
         }
         const routing = routeDecision(decision);
-        if (routing === null) return;
-        if (busSession !== session || busGeneration !== session.gen) {
-          await requeueConsumed(outcome.content);
+        if (routing === null) {
+          if (pendingGate === gate) pendingGate = null;
           return;
         }
+        if (busSession !== session || busGeneration !== session.gen) {
+          if (pendingGate === gate) {
+            pendingGate = null;
+            await requeueConsumed(outcome.content);
+          }
+          return;
+        }
+        if (pendingGate === gate) pendingGate = null;
         try {
           await pi.sendMessage(
             { customType: AI_BADGER_CUSTOM_TYPE, content: outcome.content, display: true },
@@ -927,7 +966,10 @@ export default async function (pi: ExtensionAPI, busDeps: BusDeps = realBusDeps(
   });
 
   pi.on("session_shutdown", async (_event, ctx) => {
-    // Disarm + invalidate FIRST (before the router's cursor-cleanup spawn): an in-flight
+    // An open decision card owns an already-consumed batch. Queue it NOW: after the reload
+    // completes this runner's sendMessage throws, so this is the last live moment.
+    await flushPendingGate();
+    // Disarm + invalidate NEXT (before the router's cursor-cleanup spawn): an in-flight
     // tick's post-await checks then fail, and its sends are bounded (CR-N5i).
     disarmBus();
     const { notices } = await router.sessionShutdown(deliveryCtx(ctx));

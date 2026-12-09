@@ -595,6 +595,51 @@ describe("push-delivery wiring", () => {
     expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
   });
 
+  test("T20: a card still open at shutdown queues the consumed batch while the runtime lives", async () => {
+    deliverResult = { kind: "context", content: "mail body", bus: { addressed: 1, broadcast: 0 } };
+    const h = await loadBusAdapter({ probe, deliver });
+    let answer!: (choice: string) => void;
+    const ctx = busCtx(dir, { idle: true });
+    (ctx.ui as { select: unknown }).select = (title: string, options: string[], optionsArg?: unknown) => {
+      ctx.gates.push({ title, options, optionsArg });
+      return new Promise<string | undefined>((resolve) => {
+        answer = (choice) => resolve(choice);
+      });
+    };
+    await h.start(ctx);
+
+    const pending = h.fireTick();
+    await settle();
+    expect(ctx.gates).toHaveLength(1);
+    await h.shutdown(ctx); // /reload begins: this runner is still alive here
+    answer("act on it"); // the late answer is irrelevant now
+    await pending;
+
+    expect(h.sent).toHaveLength(1);
+    expect(h.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+  });
+
+  test("T21: a card answered before shutdown is not queued twice", async () => {
+    deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
+    const h = await loadBusAdapter({ probe, deliver });
+    const ctx = busCtx(dir, { idle: true, choice: "act on it" });
+    await h.start(ctx);
+    await h.fireTick();
+    await h.shutdown(ctx);
+    expect(h.sent.filter((s) => (s.options as { deliverAs?: string }).deliverAs === "nextTurn")).toHaveLength(0);
+    expect(h.sent).toHaveLength(1); // the act, and nothing else
+  });
+
+  test("T22: the dialog title shows the mail, not just the choices", async () => {
+    deliverResult = { kind: "context", content: JSON.stringify({ sender: { sessionId: "s" }, content: "review request: PR #1028" }), bus: { addressed: 1, broadcast: 0 } };
+    const h = await loadBusAdapter({ probe, deliver });
+    const ctx = busCtx(dir, { idle: true, choice: "queue it" });
+    await h.start(ctx);
+    await h.fireTick();
+    expect(ctx.gates[0]!.title).toContain("review request: PR #1028");
+    expect(ctx.gates[0]!.options).toHaveLength(3);
+  });
+
   test("T18: a throwing or unanswered dialog queues and never throws out of the tick", async () => {
     deliverResult = { kind: "context", content: "mail", bus: { addressed: 1, broadcast: 0 } };
     const throwing = await loadBusAdapter({ probe, deliver });

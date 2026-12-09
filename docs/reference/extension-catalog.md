@@ -575,7 +575,8 @@ gate, never straight into the agent (ADR [2026-12-08](../work/2026-12-08-bus-mai
   and the headless seams do not filter acks: they are requested, or have no user
   to ask;
 - an **idle** session is asked with `ctx.ui.select` (act / queue / discard,
-  120 s, unanswered ⇒ queue);
+  120 s, unanswered ⇒ queue) — the title carries the batch's own one-line
+  excerpt, so the choice is made on mail the user can read;
 - a **busy** session queues (`nextTurn`): mail never steers into a running
   turn.
 
