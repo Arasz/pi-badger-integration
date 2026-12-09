@@ -162,4 +162,12 @@ git push origin vX.Y.Z
 gh release create vX.Y.Z --title "vX.Y.Z" --notes "Summary of what changed."
 ```
 
-`VERSION` at the repo root is the version of record, so a hand-chosen version goes there too: the version-bump step edits it, `release.yml` tags `main` from it, and `auto-bump.yml` patch-bumps it when a push to main does not touch it. The extension manifests carry their own versions. After pushing the tag, verify the check end to end with a stale marker against the live API before announcing.
+`VERSION` at the repo root is the version of record, so a hand-chosen version goes into it too: the version-bump step edits it, `release.yml` tags `main` from it, and `auto-bump.yml` patch-bumps it when a push to main does not touch it. The extension manifests carry their own versions. After pushing the tag, verify the check end to end with a stale marker against the live API before announcing.
+
+### The auto-bump token (one-time)
+
+`auto-bump.yml` pushes its bump branch and opens its bump pull request with the **`AUTO_BUMP_TOKEN`** secret. Use a fine-grained PAT with **Contents: read/write** and **Pull requests: read/write** on this repository; a classic token needs the `repo` scope.
+
+The secret is not optional decoration. A branch pushed and a PR opened with the workflow's own `GITHUB_TOKEN` get their `pull_request` run parked in `action_required`: the run needs a human approval, so the required `test` check never appears, `--auto` never merges, and the merge that would have triggered `release.yml` never happens. Measured twice on 2026-12-09; the first attempt tagged and released `v1.5.2` against the pre-bump commit.
+
+Without the secret the job still runs: it warns, pushes with `GITHUB_TOKEN`, and the run then needs an approval per merge. With the secret the bump is self-serve, and `release.yml` tags the bump commit itself. The job never tags a version main does not carry: if the bump has not landed by the end of the wait, it fails loudly and leaves the tagging to `release.yml`.

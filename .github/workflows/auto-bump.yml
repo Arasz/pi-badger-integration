@@ -84,13 +84,29 @@ jobs:
         # gh needs an explicit token: the runner exports neither GH_TOKEN nor
         # GITHUB_TOKEN into step env by default (and set -u turns the missing
         # name into a hard failure after the tag already pushed).
+        #
+        # AUTO_BUMP_TOKEN is a PAT, not github.token: a PR authored by
+        # GITHUB_TOKEN gets its workflow run parked in action_required (a human
+        # must approve it), so the required `test` check never appears, --auto
+        # never merges, and the merge that a PAT performs is the only one that
+        # triggers release.yml. Without the secret the job still works, with a
+        # warning and the old manual-approval cost.
         env:
-          GH_TOKEN: ${{ github.token }}
+          BUMP_TOKEN: ${{ secrets.AUTO_BUMP_TOKEN }}
+          GH_TOKEN: ${{ secrets.AUTO_BUMP_TOKEN || github.token }}
           BASE_SHA: ${{ github.event.before }}
         run: |
           set -euo pipefail
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          # Push as the PAT owner when the secret is set. The URL is written to the
+          # runner's own .git/config only, and never echoed.
+          if [[ -n "${BUMP_TOKEN:-}" ]]; then
+            git remote set-url origin "https://x-access-token:${BUMP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"
+          else
+            echo "::warning::AUTO_BUMP_TOKEN is not set - this bump PR is authored by GITHUB_TOKEN, so its workflow run needs manual approval and its merge will not trigger release.yml. Add the secret (fine-grained: Contents + Pull requests read/write) to make the bump self-serve."
+          fi
 
           BASE="$BASE_SHA"
           if [[ "$BASE" == "0000000000000000000000000000000000000000" ]]; then

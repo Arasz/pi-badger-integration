@@ -186,6 +186,30 @@ describe("the auto-bump workflow", () => {
 		}
 	});
 
+	test("without the PAT secret the job says what it will cost instead of failing", () => {
+		const box = sandbox("pass");
+		try {
+			const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: box.work, encoding: "utf-8" }).trim();
+			const result = runBump(box, base);
+
+			expect(result.status).toBe(0); // degraded, never broken
+			expect(result.stdout).toContain("::warning::AUTO_BUMP_TOKEN is not set");
+			expect(show(box, "main", "VERSION").trim()).toBe("1.4.1"); // the bump still lands
+		} finally {
+			rmSync(box.dir, { recursive: true, force: true });
+		}
+	});
+
+	test("the PAT secret feeds both the push and gh, and never the bot token alone", () => {
+		const workflow = readFileSync(WORKFLOW, "utf-8");
+		// Both tools must act as the same identity: a GITHUB_TOKEN-authored PR is the
+		// one whose run gets parked in action_required.
+		expect(workflow).toContain("BUMP_TOKEN: ${{ secrets.AUTO_BUMP_TOKEN }}");
+		expect(workflow).toContain("GH_TOKEN: ${{ secrets.AUTO_BUMP_TOKEN || github.token }}");
+		// The push must go through the PAT when it is present.
+		expect(workflow).toContain('git remote set-url origin "https://x-access-token:${BUMP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"');
+	});
+
 	test("a failing check stops the bump before anything is merged", () => {
 		const box = sandbox("fail");
 		try {
