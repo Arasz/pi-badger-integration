@@ -36,7 +36,7 @@ function bumpScript(): string {
 }
 
 /** A fake `gh`: the PR, the checks, the merge and the release, without a network. */
-function fakeGh(stateDir: string, checks: "pass" | "fail" | "stalled"): string {
+function fakeGh(stateDir: string, checks: "pass" | "fail" | "stalled" | "nopr"): string {
 	return `#!/bin/bash
 set -u
 STATE="${stateDir}"
@@ -47,6 +47,10 @@ case "$1 $2" in
       if [ "$1" = "--head" ]; then echo "$2" > "$STATE/branch"; fi
       shift
     done
+    if [ "${checks}" = "nopr" ]; then
+      echo "pull request create failed: GraphQL: Resource not accessible by personal access token (createPullRequest)" >&2
+      exit 1
+    fi
     echo "https://github.com/o/r/pull/7" ;;
   "pr checks")
     if [ "${checks}" = "fail" ]; then echo "test\\tfail"; exit 1; fi
@@ -70,7 +74,7 @@ interface Sandbox {
 }
 
 /** A local origin with a VERSION file, a work clone and a fake `gh` on the PATH. */
-function sandbox(checks: "pass" | "fail" | "stalled"): Sandbox {
+function sandbox(checks: "pass" | "fail" | "stalled" | "nopr"): Sandbox {
 	const dir = mkdtempSync(join(tmpdir(), "aib-auto-bump-"));
 	const origin = join(dir, "origin.git");
 	const work = join(dir, "work");
@@ -208,6 +212,28 @@ describe("the auto-bump workflow", () => {
 		expect(workflow).toContain("GH_TOKEN: ${{ secrets.AUTO_BUMP_TOKEN || github.token }}");
 		// The push must go through the PAT when it is present.
 		expect(workflow).toContain('git remote set-url origin "https://x-access-token:${BUMP_TOKEN}@github.com/${GITHUB_REPOSITORY}.git"');
+	});
+
+	test("a token that cannot open the PR names the permission and leaves no orphan branch", () => {
+		// Measured 2026-12-09: the PAT could push but not create pull requests, so the run
+		// died on GraphQL's "createPullRequest" error and left chore/bump-1.5.5 on origin,
+		// which blocks the next attempt at the same version.
+		const box = sandbox("nopr");
+		try {
+			const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: box.work, encoding: "utf-8" }).trim();
+			const result = runBump(box, base);
+
+			expect(result.status).not.toBe(0);
+			expect(result.stderr).toContain("Pull requests: read and write");
+			const heads = execFileSync("git", ["branch", "--list"], { cwd: box.origin, encoding: "utf-8" })
+				.split("\n")
+				.map((line) => line.trim())
+				.filter((line) => line.startsWith("chore/bump-"));
+			expect(heads).toEqual([]); // the pushed branch is cleaned up, so a retry is not blocked
+			expect(show(box, "main", "VERSION").trim()).toBe("1.4.0");
+		} finally {
+			rmSync(box.dir, { recursive: true, force: true });
+		}
 	});
 
 	test("a failing check stops the bump before anything is merged", () => {
