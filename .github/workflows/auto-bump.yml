@@ -153,14 +153,30 @@ jobs:
           gh pr merge "$PR" --squash --delete-branch --auto
 
           # Wait for the merge to land on main before tagging it: the tag must
-          # point at the commit that carries the new VERSION.
-          for _ in $(seq 1 30); do
+          # point at the commit that carries the new VERSION. The try count and
+          # interval are injectable so the workflow test does not spend 150 s
+          # waiting (BUMP_WAIT_TRIES / BUMP_WAIT_SLEEP).
+          WAIT_TRIES="${BUMP_WAIT_TRIES:-30}"
+          WAIT_SLEEP="${BUMP_WAIT_SLEEP:-5}"
+          for _ in $(seq 1 "$WAIT_TRIES"); do
             git fetch -q origin main
             if git show origin/main:VERSION 2>/dev/null | tr -d '[:space:]' | grep -qx "$NEXT"; then
               break
             fi
-            sleep 5
+            sleep "$WAIT_SLEEP"
           done
+
+          # NEVER tag a version main does not carry. auto-merge only ARMS the merge:
+          # a bump PR whose workflow run sits in action_required (measured
+          # 2026-12-09) never gets the required check, so main keeps the old VERSION
+          # and a tag here would point at the PRE-bump commit. That released v1.5.2
+          # against code whose VERSION says 1.5.1. Fail loudly instead: release.yml
+          # tags the bump commit when the PR does land.
+          git fetch -q origin main
+          if ! git show origin/main:VERSION 2>/dev/null | tr -d '[:space:]' | grep -qx "$NEXT"; then
+            echo "::error::the bump to $NEXT did not reach main within ${WAIT_TRIES}x${WAIT_SLEEP}s - not tagging. Check $PR_URL; release.yml tags it once the bump lands." >&2
+            exit 1
+          fi
 
           # Tag + release the bump commit directly (see header: delegating to
           # release.yml would silently do nothing on a token merge). Same

@@ -36,7 +36,7 @@ function bumpScript(): string {
 }
 
 /** A fake `gh`: the PR, the checks, the merge and the release, without a network. */
-function fakeGh(stateDir: string, checks: "pass" | "fail"): string {
+function fakeGh(stateDir: string, checks: "pass" | "fail" | "stalled"): string {
 	return `#!/bin/bash
 set -u
 STATE="${stateDir}"
@@ -52,6 +52,7 @@ case "$1 $2" in
     if [ "${checks}" = "fail" ]; then echo "test\\tfail"; exit 1; fi
     echo "test\\tpass"; exit 0 ;;
   "pr merge")
+    if [ "${checks}" = "stalled" ]; then echo "auto-merge armed"; exit 0; fi
     git push -q origin "$(cat "$STATE/branch")":main ;;
   "release view") exit 1 ;;
   "release create") echo "$3" > "$STATE/release" ;;
@@ -69,7 +70,7 @@ interface Sandbox {
 }
 
 /** A local origin with a VERSION file, a work clone and a fake `gh` on the PATH. */
-function sandbox(checks: "pass" | "fail"): Sandbox {
+function sandbox(checks: "pass" | "fail" | "stalled"): Sandbox {
 	const dir = mkdtempSync(join(tmpdir(), "aib-auto-bump-"));
 	const origin = join(dir, "origin.git");
 	const work = join(dir, "work");
@@ -106,6 +107,9 @@ function runBump(box: Sandbox, baseSha: string): { status: number; stdout: strin
 			PATH: `${box.bin}:${process.env.PATH ?? ""}`,
 			BASE_SHA: baseSha,
 			GH_TOKEN: "test-token",
+			// The merge wait is a real 30 x 5 s in production; the test keeps it instant.
+			BUMP_WAIT_TRIES: "2",
+			BUMP_WAIT_SLEEP: "0",
 		},
 	});
 	return { status: result.status ?? -1, stdout: result.stdout ?? "", stderr: result.stderr ?? "" };
@@ -157,6 +161,26 @@ describe("the auto-bump workflow", () => {
 			expect(result.stdout).toContain("standing down");
 			expect(existsSync(join(box.state, "branch"))).toBe(false);
 			expect(show(box, "main", "VERSION").trim()).toBe("2.0.0");
+		} finally {
+			rmSync(box.dir, { recursive: true, force: true });
+		}
+	});
+
+	test("a bump that never lands on main is not tagged and not released", () => {
+		// The observed failure (2026-12-09): auto-merge was armed, the bump PR's workflow
+		// run sat in action_required, main stayed on the old VERSION — and the job tagged
+		// and released v1.5.2 against the PRE-bump commit, whose VERSION says 1.5.1.
+		const box = sandbox("stalled");
+		try {
+			const base = execFileSync("git", ["rev-parse", "HEAD"], { cwd: box.work, encoding: "utf-8" }).trim();
+			const result = runBump(box, base);
+
+			expect(result.status).not.toBe(0);
+			expect(show(box, "main", "VERSION").trim()).toBe("1.4.0"); // the bump never landed
+			const tags = execFileSync("git", ["tag"], { cwd: box.origin, encoding: "utf-8" }).trim();
+			expect(tags).toBe(""); // no tag at the pre-bump commit
+			expect(existsSync(join(box.state, "release"))).toBe(false);
+			expect(result.stderr).toContain("did not reach main");
 		} finally {
 			rmSync(box.dir, { recursive: true, force: true });
 		}
