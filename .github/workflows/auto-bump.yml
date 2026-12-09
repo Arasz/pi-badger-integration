@@ -133,9 +133,15 @@ jobs:
           git commit -m "chore(release): bump to $NEXT"
           git push origin "$BRANCH"
 
-          PR_URL="$(gh pr create --base main --head "$BRANCH" \
+          if ! PR_URL="$(gh pr create --base main --head "$BRANCH" \
             --title "chore(release): bump to $NEXT" \
-            --body "Automated patch bump $CURRENT -> $NEXT. The ruleset requires the \`test\` check on everything that lands on main, and a GITHUB_TOKEN push triggers no workflow run, so the bump goes through a pull request like any other change.")"
+            --body "Automated patch bump $CURRENT -> $NEXT. The ruleset requires the \`test\` check on everything that lands on main, and a GITHUB_TOKEN push triggers no workflow run, so the bump goes through a pull request like any other change.")"; then
+            # Drop the just-pushed branch: a leftover chore/bump-X blocks the next
+            # attempt at the same version (the push is not a fast-forward).
+            git push origin --delete "$BRANCH" >/dev/null 2>&1 || true
+            echo "::error::gh pr create failed for ${BRANCH}. A fine-grained AUTO_BUMP_TOKEN needs BOTH 'Contents: read and write' and 'Pull requests: read and write'; adding a permission keeps the same token value, so just re-run this job." >&2
+            exit 1
+          fi
           PR="${PR_URL##*/}"
           echo "Bump pull request: $PR_URL"
 
