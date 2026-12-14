@@ -1,14 +1,8 @@
 /**
- * The memory-first gate in pi: the search runs, the model receives the memory result, and
- * the user sees nothing.
+ * A PreToolUse hook's `additionalContext` reaches the model on that call's tool result.
  *
- * The gate is the framework's own hook (ai-badger's `memory_first_gate_hook.py`), speaking
- * the Claude envelope. Its quiet decision carries the memory result as `additionalContext`
- * and no permission decision at all — the search is not blocked and no payload is rendered.
- * The adapter's job is to hand that context to the model without occupying the user
- * channel: a user-role turn would make the model read the memory result as something the
- * user said, and would cost an extra LLM call. The context rides the tool result instead
- * (ADR-0045).
+ * The hook here is a fake written into a temporary project. The context must not occupy the
+ * user channel, and a blocked call must leak nothing into a later result.
  */
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
@@ -53,7 +47,7 @@ function fakeCtx(cwd: string): { cwd: string; hasUI: boolean; ui: { notify: (m: 
   return { cwd, hasUI: false, ui: { notify: () => undefined } };
 }
 
-describe("the memory-first gate in pi", () => {
+describe("a pre-hook's context in pi", () => {
   let dir: string;
 
   beforeEach(() => {
