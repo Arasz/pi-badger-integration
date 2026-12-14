@@ -10,12 +10,15 @@ from __future__ import annotations
 import shutil
 from typing import Any, Dict, List, Optional
 
-from _shared import _within
+from _shared import MalformedKeepRegion, _within, extract_keep_regions
 from scaffold_context import ScaffoldContext
 
 # Flat `.ai-badger/hooks/` copies of scripts the framework retired or moved into a skill's
 # scripts/. No manifest entry records them, so `prune` cannot see them; nothing runs them.
-RETIRED_HOOK_COPIES = ("memory_grade.py", "memory_grade_hook.py")
+RETIRED_HOOK_COPIES = (
+    "memory_grade.py", "memory_grade_hook.py",
+    "codex_memory_first_gate_hook.py", "codex_memory_first_gate_post_hook.py",
+)
 
 
 class SupersededPrune:
@@ -58,11 +61,26 @@ class SupersededPrune:
             if edited:
                 self.ctx.notes.append(f"{rel} was edited here — left in place ({reason})")
                 continue
+            if not directory and self._holds_keep_regions(path):
+                self.ctx.notes.append(f"{rel} holds ai-badger:keep regions — left in place "
+                                      f"({reason})")
+                continue
             if directory:
                 shutil.rmtree(path)
             else:
                 path.unlink()
             self.ctx.notes.append(f"removed {rel} — {reason}")
+
+    @staticmethod
+    def _holds_keep_regions(path) -> bool:
+        """True when the file carries project text in keep regions; a refresh copies those into
+        the rewrite, so a matching outputHash does not mean the file holds nothing of theirs."""
+        try:
+            return bool(extract_keep_regions(path.read_text(encoding="utf-8", errors="ignore")))
+        except MalformedKeepRegion:
+            return True
+        except OSError:
+            return False
 
     def _prune_retired_hook_copies(self) -> None:
         """Delete each :data:`RETIRED_HOOK_COPIES` file from `.ai-badger/hooks/`, naming it."""
@@ -86,7 +104,7 @@ class SupersededPrune:
             return f"declined in config.exclude.{feature}"
         if bl.is_orphaned(entry, bl.delivering_stacks(self.ctx.config)):
             return f"stack '{entry.get('stack')}' is no longer in config.stacks"
-        if feature in bl.EXCLUDABLE_FEATURES and source and not (self.ctx.root / source).exists():
+        if feature in bl.EXCLUDABLE_FEATURES and source and not bl.has_source_files(self.ctx.root / source):
             return "no longer in the framework catalog"
         return None
 
