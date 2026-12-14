@@ -285,7 +285,7 @@ as a project broadcast, never reply to an ack, only ack what is in your inbox).
   (`message-bus-event` via `registerMessageRenderer`).
 - `check` delivers new mail now (cursor advances exactly-once; first read has
   the 30-minute gate + 16-cap and lands past `MAX(id)`). The card is queued
-  (`nextTurn`, no `triggerTurn`): an explicit check never starts a turn.
+  (appended to the session, no `triggerTurn`): an explicit check never starts a turn.
 - `reply id content` answers the original's sender as a direct message — never
   copy a session id from message content. Refuses the session's own sends,
   acks, and unknown ids.
@@ -321,7 +321,7 @@ component that works in both the TUI and RPC):
 | choice | effect |
 |---|---|
 | `act on it` | `followUp` + `triggerTurn`: the agent works now |
-| `queue it` | `nextTurn`: waits for the next prompt, starts nothing |
+| `queue it` | appended to the session, starts nothing; the agent reads it with the next prompt |
 | `discard it` | nothing is sent; the cursor already moved (delivery consumed it) |
 
 An unanswered dialog (120 s) queues. Headless sessions (`ctx.hasUI === false`)
@@ -577,7 +577,7 @@ gate, never straight into the agent (ADR [2026-12-08](../work/2026-12-08-bus-mai
 - an **idle** session is asked with `ctx.ui.select` (act / queue / discard,
   120 s, unanswered ⇒ queue) — the title carries the batch's own one-line
   excerpt, so the choice is made on mail the user can read;
-- a **busy** session queues (`nextTurn`): mail never steers into a running
+- a **busy** session queues (appended at the end of the turn): mail never steers into a running
   turn.
 
 The seams (`before_agent_start`, `turn_end`) inject nothing in a UI session — a

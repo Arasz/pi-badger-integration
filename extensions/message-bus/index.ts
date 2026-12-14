@@ -9,7 +9,7 @@
  * Mail never reaches the agent without a user decision (ADR 2026-12-08): the
  * startup gate and the adapter's idle-tick gate both offer act / queue /
  * discard through `ctx.ui.select`. `act` starts a turn, `queue` waits for the
- * next prompt (`nextTurn`), `discard` sends nothing.
+ * next prompt (appended to the session, no turn), `discard` sends nothing.
  *
  * Startup gate: session_start reads DIRECT mail only (broadcasts are consumed
  * silently via the cursor landing past MAX), prints a user-only summary via
@@ -515,8 +515,8 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 	const hooksDisabled = (): boolean => env[MESSAGE_BUS_ENV] === "0";
 
 	/** `passive` is the headless hook's routing: the card rides the turn that is already
-	 * running, exactly as before the gate existed. It must not be `nextTurn` (a `-p` run
-	 * may never have a next prompt) and it must not `triggerTurn` (no new agent work). */
+	 * running, exactly as before the gate existed. It must not be `nextTurn`, which pi
+	 * holds in memory only, and it must not `triggerTurn` (no new agent work). */
 	type CardMode = MailDecision | "passive";
 
 	const sendCard = (content: string, details: Record<string, unknown>, mode: CardMode): void => {

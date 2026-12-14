@@ -178,7 +178,7 @@ describe("startup direct gate", () => {
 		expect(decisionFromChoice("discard it")).toBe("discard");
 		expect(decisionFromChoice(undefined)).toBe("queue"); // unanswered = queue
 		expect(routeDecision("act")).toEqual({ deliverAs: "followUp", triggerTurn: true });
-		expect(routeDecision("queue")).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+		expect(routeDecision("queue")).toEqual({ deliverAs: "followUp", triggerTurn: false });
 		expect(routeDecision("discard")).toBeNull();
 	});
 });

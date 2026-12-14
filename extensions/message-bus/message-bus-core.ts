@@ -258,8 +258,8 @@ export function decisionFromChoice(choice: string | undefined | null): MailDecis
 }
 
 /** The pi send options for one decision; `discard` sends nothing at all. */
-export function routeDecision(decision: MailDecision): { deliverAs: "followUp" | "nextTurn"; triggerTurn: boolean } | null {
+export function routeDecision(decision: MailDecision): { deliverAs: "followUp"; triggerTurn: boolean } | null {
 	if (decision === "act") return { deliverAs: "followUp", triggerTurn: true };
-	if (decision === "queue") return { deliverAs: "nextTurn", triggerTurn: false };
+	if (decision === "queue") return { deliverAs: "followUp", triggerTurn: false };
 	return null;
 }
