@@ -274,10 +274,19 @@ describe("startup direct gate", () => {
 		expect(body).not.toContain("machine noise");
 	});
 
-	test("queue: user summary + a queued card that starts nothing", async () => {
+	test("queue: user summary + a nextTurn card that starts nothing", async () => {
 		const pi = createFakePi();
 		makeExtension(pi as never, { store: fakeStore(mixedInbox()) as never, projectId: () => "p1" });
 		await fire(pi, "session_start", {}, gateCtx("queue it"));
+		const cards = pi.sent.filter((s) => s.message.customType === MESSAGE_BUS_CUSTOM_TYPE);
+		expect(cards.length).toBe(1);
+		expect(cards[0]!.options).toMatchObject({ deliverAs: "nextTurn", triggerTurn: false });
+	});
+
+	test("queue in an idle session appends the card at once", async () => {
+		const pi = createFakePi();
+		makeExtension(pi as never, { store: fakeStore(mixedInbox()) as never, projectId: () => "p1" });
+		await fire(pi, "session_start", {}, { ...(gateCtx("queue it") as object), isIdle: () => true });
 		const cards = pi.sent.filter((s) => s.message.customType === MESSAGE_BUS_CUSTOM_TYPE);
 		expect(cards.length).toBe(1);
 		expect(cards[0]!.options).toMatchObject({ deliverAs: "followUp", triggerTurn: false });
@@ -324,7 +333,7 @@ describe("startup direct gate", () => {
 		await fire(pi, "session_start", {}, ctx()); // hasUI: true, no select
 		const cards = pi.sent.filter((s) => s.message.customType === MESSAGE_BUS_CUSTOM_TYPE);
 		expect(cards.length).toBe(1);
-		expect(cards[0]!.options).toMatchObject({ deliverAs: "followUp", triggerTurn: false });
+		expect(cards[0]!.options).toMatchObject({ deliverAs: "nextTurn", triggerTurn: false });
 	});
 
 	test("broadcasts only: user-only entry, no agent card (PKG-4 intentional change)", async () => {

@@ -9,7 +9,7 @@
  * Mail never reaches the agent without a user decision (ADR 2026-12-08): the
  * startup gate and the adapter's idle-tick gate both offer act / queue /
  * discard through `ctx.ui.select`. `act` starts a turn, `queue` waits for the
- * next prompt (appended to the session, no turn), `discard` sends nothing.
+ * next prompt, `discard` sends nothing.
  *
  * Startup gate: session_start reads DIRECT mail only (broadcasts are consumed
  * silently via the cursor landing past MAX), prints a user-only summary via
@@ -515,13 +515,13 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 	const hooksDisabled = (): boolean => env[MESSAGE_BUS_ENV] === "0";
 
 	/** `passive` is the headless hook's routing: the card rides the turn that is already
-	 * running, exactly as before the gate existed. It must not be `nextTurn`, which pi
-	 * holds in memory only, and it must not `triggerTurn` (no new agent work). */
+	 * running, exactly as before the gate existed. It must not be `nextTurn` (a `-p` run
+	 * may never have a next prompt) and it must not `triggerTurn` (no new agent work). */
 	type CardMode = MailDecision | "passive";
 
-	const sendCard = (content: string, details: Record<string, unknown>, mode: CardMode): void => {
+	const sendCard = (content: string, details: Record<string, unknown>, mode: CardMode, idle = false): void => {
 		const routing =
-			mode === "passive" ? { deliverAs: "followUp" as const, triggerTurn: false } : routeDecision(mode);
+			mode === "passive" ? { deliverAs: "followUp" as const, triggerTurn: false } : routeDecision(mode, idle);
 		if (routing === null) return; // discard: nothing enters the session
 		pi.sendMessage({ customType: MESSAGE_BUS_CUSTOM_TYPE, content, display: true, details }, routing);
 	};
@@ -553,6 +553,15 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		return found ?? null;
 	};
 
+	/** A context that cannot answer counts as busy, so a card never joins a running turn. */
+	const isIdle = (context: ExtensionContext): boolean => {
+		try {
+			return context.isIdle() === true;
+		} catch {
+			return false;
+		}
+	};
+
 	/** Shared check: deliver + card when there is new mail. Returns human text
 	 * with the identity header first (P2 co-order: header → body). */
 	const runCheck = (ctx: ExtensionContext, mode: CardMode): { text: string; cursor: number } => {
@@ -581,7 +590,7 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 		}
 		if (result.messages.length === 0) return { text: `${header}\nno new messages.`, cursor: result.cursor };
 		const notice = `${header}\n${composeDeliveryNotice(result.messages)}`;
-		sendCard(notice, { kind: "delivery", count: result.messages.length, ids: result.messages.map((m) => m.id) }, mode);
+		sendCard(notice, { kind: "delivery", count: result.messages.length, ids: result.messages.map((m) => m.id) }, mode, isIdle(ctx));
 		return { text: notice, cursor: result.cursor };
 	};
 
@@ -693,19 +702,20 @@ export default function (pi: ExtensionAPI, deps: MessageBusDeps = {}) {
 			}
 		};
 		const postStartupCard = (directs: BusMessage[], ids: number[], mode: MailDecision): void => {
+			const idle = isIdle(ctx);
 			const details = { kind: "delivery", count: directs.length, ids };
 			if (!peekDirect) {
 				// old path: a throw propagates to the session_start guard, as before
-				sendCard(composeDeliveryNotice(directs), details, mode);
+				sendCard(composeDeliveryNotice(directs), details, mode, idle);
 				return;
 			}
 			try {
-				sendCard(composeDeliveryNotice(directs), details, mode);
+				sendCard(composeDeliveryNotice(directs), details, mode, idle);
 			} catch (error) {
 				// The cursor has already moved in the gate path, so there is no redelivery to
 				// fall back on: retry once without a turn, then say where the mail went.
 				try {
-					sendCard(composeDeliveryNotice(directs), details, "queue");
+					sendCard(composeDeliveryNotice(directs), details, "queue", idle);
 				} catch {
 					console.error(
 						"ai-badger message-bus: startup card rejected and the batch is already marked read — read it from /messages",
