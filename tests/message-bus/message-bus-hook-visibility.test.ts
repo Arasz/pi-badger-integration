@@ -32,6 +32,7 @@ const ctx = (over: Record<string, unknown> = {}) => ({
 	sessionManager: { getSessionId: () => "s-me" },
 	cwd: "/tmp/proj",
 	hasUI: true,
+	isIdle: () => true,
 	ui: { notify: () => {} },
 	...over,
 });
@@ -181,9 +182,9 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 		setRejectCards(true);
 		await fire(pi, "session_start", {}, ctx({ hasUI: false })); // headless ctx; fail-open: must not throw
 		expect(queued.length).toBe(0); // the followUp card was rejected
-		// ...and the batch is not lost: the retry rides the next prompt instead.
+		// ...and the batch is not lost: the retry appends it without a turn.
 		expect(pi.sent.length).toBe(1);
-		expect(pi.sent[0]!.options).toEqual({ deliverAs: "nextTurn", triggerTurn: false });
+		expect(pi.sent[0]!.options).toEqual({ deliverAs: "followUp", triggerTurn: false });
 		expect(order).toContain("cursor-write"); // consumed once, delivered once
 		const delivered = pi.sent.length;
 		setRejectCards(false);
