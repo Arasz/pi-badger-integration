@@ -45,9 +45,10 @@ function deferredPi() {
 	const order: string[] = [];
 	const queued: FakePiSentMessage[] = [];
 	let rejectCards = false;
+	let onlyTurnCards = false; // lets a turn-less card through while turn cards fail
 	const inner = pi.sendMessage.bind(pi);
 	pi.sendMessage = (message, options) => {
-		if (message.customType === MESSAGE_BUS_CUSTOM_TYPE && options?.deliverAs === "followUp") {
+		if (message.customType === MESSAGE_BUS_CUSTOM_TYPE && options?.deliverAs === "followUp" && !(onlyTurnCards && !options.triggerTurn)) {
 			if (rejectCards) throw new Error("followUp queue full (injected)");
 			order.push("card-accepted");
 			queued.push({ message, options });
@@ -65,6 +66,10 @@ function deferredPi() {
 		flush,
 		setRejectCards: (value: boolean): void => {
 			rejectCards = value;
+		},
+		rejectTurnCardsOnly: (): void => {
+			rejectCards = true;
+			onlyTurnCards = true;
 		},
 	};
 }
@@ -176,10 +181,10 @@ describe("A1 hook-visibility (agent-visible before the cursor passes it)", () =>
 	});
 
 	test("startup rejects the turn-starting card but retries once without a turn", async () => {
-		const { pi, order, queued, setRejectCards } = deferredPi();
+		const { pi, order, queued, setRejectCards, rejectTurnCardsOnly } = deferredPi();
 		const store = trackingStore(order, [msg({ id: 5, content: "private one" })]);
 		makeExtension(pi as never, { store, projectId: () => "p1" });
-		setRejectCards(true);
+		rejectTurnCardsOnly();
 		await fire(pi, "session_start", {}, ctx({ hasUI: false })); // headless ctx; fail-open: must not throw
 		expect(queued.length).toBe(0); // the followUp card was rejected
 		// ...and the batch is not lost: the retry appends it without a turn.
