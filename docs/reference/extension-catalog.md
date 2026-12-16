@@ -285,7 +285,7 @@ as a project broadcast, never reply to an ack, only ack what is in your inbox).
   (`message-bus-event` via `registerMessageRenderer`).
 - `check` delivers new mail now (cursor advances exactly-once; first read has
   the 30-minute gate + 16-cap and lands past `MAX(id)`). The card is queued
-  (`nextTurn`, no `triggerTurn`): an explicit check never starts a turn.
+  (no `triggerTurn`): an explicit check never starts a turn.
 - `reply id content` answers the original's sender as a direct message — never
   copy a session id from message content. Refuses the session's own sends,
   acks, and unknown ids.
@@ -321,7 +321,7 @@ component that works in both the TUI and RPC):
 | choice | effect |
 |---|---|
 | `act on it` | `followUp` + `triggerTurn`: the agent works now |
-| `queue it` | `nextTurn`: waits for the next prompt, starts nothing |
+| `queue it` | starts nothing: an idle session appends it to the session, a busy one holds it in memory for the next prompt |
 | `discard it` | nothing is sent; the cursor already moved (delivery consumed it) |
 
 An unanswered dialog (120 s) queues. Headless sessions (`ctx.hasUI === false`)
@@ -577,7 +577,7 @@ gate, never straight into the agent (ADR [2026-12-08](../work/2026-12-08-bus-mai
 - an **idle** session is asked with `ctx.ui.select` (act / queue / discard,
   120 s, unanswered ⇒ queue) — the title carries the batch's own one-line
   excerpt, so the choice is made on mail the user can read;
-- a **busy** session queues (`nextTurn`): mail never steers into a running
+- a **busy** session queues (`nextTurn`, in memory until the next prompt): mail never steers into a running
   turn.
 
 The seams (`before_agent_start`, `turn_end`) inject nothing in a UI session — a
@@ -585,45 +585,6 @@ user prompt is not mail's transport. Headless runs (`-p`, `--mode json`) keep
 their injection, because there is no user to ask. `AI_BADGER_PI_BUS_WAKE`
 (`off` | `addressed` | `all`) still decides whether broadcast-only mail is
 eligible; `AI_BADGER_PI_BUS_POLL_SECS` sets the interval.
-
-### Memory first: text search
-
-The memory-first gate (ai-badger's `memory_first_gate_hook.py`) answers a repo
-text search with the memory result instead of blocking it. On the first
-sighting of a pattern the gate runs the search itself and hands the hits to the
-model as `additionalContext`; in pi the adapter delivers that as a custom
-message with `display: false`, so the agent gets the data and the user sees
-nothing. The gate's record is a `textSearchInput` array of `{pattern,
-rawResultHash}` pairs — one entry per searched pattern, and a hash only where
-the raw output was captured — plus the memory block. The same object is
-appended as one line to
-`~/.ai-badger/memory-first-search/searches.jsonl` (a private rolling log,
-bounded to 1 MiB). For a shell grep the gate also starts the original command
-in the background and keeps its raw output for about two minutes: the
-`get-raw-text-search` skill fetches it with `--pattern-hash <hash>` (or
-`--pattern <pattern>`), so the model can read the raw output without running
-the search twice.
-
-In pi the text-search tools are `grep` (file contents), `find` (file names) and
-greps inside bash. The adapter maps them to Claude's `Grep`/`Glob`/`Bash`, which
-is what the shipped gate's matcher covers — so the redirect works on pi's own
-search tools, not only on shell greps. A native tool call has no background
-capture (the capture re-runs a command, and a native tool call is not one):
-the agent re-issues the call to get the raw output.
-
-`read` is a file view, not a text search, and is deliberately not the gate's
-subject: a read of a known path is not a query the bank can answer better than
-the file itself.
-
-The adapter also counts the gate's work for the footer: how many text searches the gate
-answered, how many of them it captured raw output for, and how many of those raw results
-the agent fetched back with the `get-raw-text-search` skill. The segment is
-`[mem <searched> <pct>%]` — twelve searches whose ten captures were fetched back nine times
-read `[mem 12 90%]`. The share is a percentage, not a fraction: a fraction (`9/10`) is a ratio
-the reader has to divide, and a share with no captures (`0/0`) is a division by zero dressed
-up as a number. A search the gate answered without a capture still counts: the capture
-re-runs one literal shell grep, so a native search tool and a compound shell command answer
-the search without one. A session in which the gate searched nothing shows no segment at all.
 
 ## Footer statuses
 
@@ -636,4 +597,3 @@ neighbours stay apart:
 | pi-cron | `[cron jobs · pi 2/3 · system 1]` (each backend shown only when it has jobs) |
 | session-signals | `[delegate · architect 1m32s · qa 7s]` |
 | rtk | `[rtk ⇄proxy · cmd 62% · proxy 18%]` |
-| ai-badger (memory gate) | `[mem 12 90%]` (searches · fetched share of the captures) |

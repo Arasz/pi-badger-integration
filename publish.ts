@@ -61,7 +61,6 @@ export const ADAPTER_FILES = [
 	"hook-bridge.ts",
 	"bus-prefilter.ts",
 	"bus-store.ts",
-	"mem-status.ts",
 	"package.json",
 	".ai-badger-capability-resources-discover",
 ] as const;
@@ -76,6 +75,7 @@ const ADAPTER_SOURCE_RECORD = "features/pi/adjustments/adapter-source.json";
  * them as fatal drift. */
 export const RETIRED_EXTENSIONS: Readonly<Record<string, string>> = {
 	"pi-mcp-tools": "was replaced by pi's built-in MCP support",
+	"ai-badger/mem-status.ts": "was the memory-first gate footer, removed with the gate in ai-badger 0.223.0",
 	"rtk.ts": "is the stock `rtk init --agent pi --global` file, replaced by the rtk/ extension this repo ships",
 };
 

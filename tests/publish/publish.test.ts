@@ -457,6 +457,24 @@ describe("retired extension directories (pi-mcp-tools → pi's built-in MCP)", (
 		);
 	});
 
+	test("install removes the adapter's retired mem-status.ts and keeps the rest of the directory", () => {
+		const { root, userDir } = fixture();
+		writeTree(extensionSource(root, "pi-cron"), { "index.ts": "A;" });
+		writeTree(join(userDir, "ai-badger"), { "index.ts": "adapter", "mem-status.ts": "retired footer" });
+		const captured = captureConsole();
+		let code: number;
+		try {
+			code = main([], { targets: [directoryTarget("pi-cron", { root, userDir })], userExtensionsDir: userDir });
+		} finally {
+			captured.restore();
+		}
+
+		expect(code).toBe(0);
+		expect(existsSync(join(userDir, "ai-badger", "mem-status.ts"))).toBe(false);
+		expect(readFileSync(join(userDir, "ai-badger", "index.ts"), "utf8")).toBe("adapter");
+		expect(ADAPTER_FILES as readonly string[]).not.toContain("mem-status.ts");
+	});
+
 	test("install leaves an unrelated directory at user scope untouched", () => {
 		const { root, userDir } = fixture();
 		writeTree(extensionSource(root, "pi-cron"), { "index.ts": "A;" });

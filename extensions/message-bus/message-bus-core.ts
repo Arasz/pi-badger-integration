@@ -258,8 +258,10 @@ export function decisionFromChoice(choice: string | undefined | null): MailDecis
 }
 
 /** The pi send options for one decision; `discard` sends nothing at all. */
-export function routeDecision(decision: MailDecision): { deliverAs: "followUp" | "nextTurn"; triggerTurn: boolean } | null {
+export function routeDecision(decision: MailDecision, idle = false): { deliverAs: "followUp" | "nextTurn"; triggerTurn: boolean } | null {
 	if (decision === "act") return { deliverAs: "followUp", triggerTurn: true };
-	if (decision === "queue") return { deliverAs: "nextTurn", triggerTurn: false };
+	// Idle: append to the session now. Busy: pi would hand an appended card to the running
+	// turn, so it waits (in memory) for the next prompt.
+	if (decision === "queue") return { deliverAs: idle ? "followUp" : "nextTurn", triggerTurn: false };
 	return null;
 }

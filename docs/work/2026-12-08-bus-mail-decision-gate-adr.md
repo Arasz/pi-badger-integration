@@ -110,3 +110,11 @@ instead of the old yes/no confirm.
   `routeDecision`; the policy still decides whether broadcast-only mail is
   eligible (`addressed` vs `all`), and the tests that pinned the old matrix are
   rewritten to pin the gate.
+
+## Amendment 2026-12-14: where queued mail waits
+
+- **Idle session:** the card is appended to the session (`followUp`, no turn), not `nextTurn`.
+- **Busy session:** `nextTurn`, as before. An appended card would join the running turn.
+- **Open:** pi holds `nextTurn` cards in memory, and writes no session file before the first
+  prompt. In those two cases `/new`, `/resume`, `/fork` or quit loses mail that the store already
+  marked read. The fix is to consume the mail later; that change is not decided yet.

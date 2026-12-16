@@ -350,9 +350,11 @@ export interface MailRouting {
 }
 
 /** act starts a turn, queue waits for the next prompt, discard returns null. */
-export function routeDecision(decision: MailDecision): MailRouting | null {
+export function routeDecision(decision: MailDecision, idle = false): MailRouting | null {
   if (decision === "act") return { deliverAs: "followUp", triggerTurn: true };
-  if (decision === "queue") return { deliverAs: "nextTurn", triggerTurn: false };
+  // Idle: append to the session now. Busy: pi would hand an appended card to the running
+  // turn, so it waits (in memory) for the next prompt.
+  if (decision === "queue") return { deliverAs: idle ? "followUp" : "nextTurn", triggerTurn: false };
   return null;
 }
 

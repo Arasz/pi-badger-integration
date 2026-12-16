@@ -47,7 +47,7 @@ You need `bun`, and pi 1.8.0 or newer: the extension API this repo builds agains
 | console-capture | `console.*` from extensions goes to a rotating log instead of the TUI |
 | rtk | Bash calls rewritten through `rtk rewrite`, tool output through the rtk pipeline, pi through rtk-proxy when it runs; proxy state and project savings in the footer |
 | shift-enter-newline | Shift+Enter newline for terminals that cannot report it |
-| ai-badger hooks adapter | PreToolUse gates and PostToolUse arms, vendored into ai-badger. The memory-first gate answers a text search from the ai-raccoon bank, pi's own `grep`/`find` included, and the raw output comes back through the `get-raw-text-search` skill |
+| ai-badger hooks adapter | PreToolUse gates and PostToolUse arms, vendored into ai-badger. Incoming bus mail waits for your act / queue / discard decision |
 
 Details sit in the [extension catalog](docs/reference/extension-catalog.md). Provider keys for the fallback chain are covered in [Configure provider keys](docs/howto/configure-provider-keys.md).
 
